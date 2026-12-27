@@ -79,16 +79,26 @@ export function hasBars(bars: Bars): boolean {
 	return bars.x >= MIN_BAR || bars.y >= MIN_BAR;
 }
 
+/**
+ * On a screen wider than the frame, a letterboxed picture grows only until its
+ * bars are out: filling the width too would crop the picture itself.
+ */
+function stopsAtBars(frame: Size, box: Size, bars: Bars): boolean {
+	const wider = box.width / box.height / (frame.width / frame.height);
+	return wider > 1.02 && bars.y >= MIN_BAR;
+}
+
 /** How much to scale a `contain`ed frame so what's inside its bars fills `box`. */
 export function fillScale(frame: Size, box: Size, bars: Bars): number {
 	if (!(frame.width && frame.height && box.width && box.height)) {
 		return 1;
 	}
 	const fit = Math.min(box.width / frame.width, box.height / frame.height);
-	return Math.max(
-		box.width / (frame.width * fit * (1 - 2 * bars.x)),
-		box.height / (frame.height * fit * (1 - 2 * bars.y)),
-	);
+	const toHeight = box.height / (frame.height * fit * (1 - 2 * bars.y));
+	if (stopsAtBars(frame, box, bars)) {
+		return toHeight;
+	}
+	return Math.max(box.width / (frame.width * fit * (1 - 2 * bars.x)), toHeight);
 }
 
 /** Whether filling `box` keeps enough of the picture to do it unasked. */
@@ -96,5 +106,8 @@ export function worthFilling(frame: Size, box: Size, bars: Bars): boolean {
 	const picture =
 		(frame.width * (1 - 2 * bars.x)) / (frame.height * (1 - 2 * bars.y));
 	const screen = box.width / box.height;
+	if (stopsAtBars(frame, box, bars)) {
+		return screen / picture >= MIN_KEPT;
+	}
 	return Math.min(picture, screen) / Math.max(picture, screen) >= MIN_KEPT;
 }

@@ -113,6 +113,24 @@ describe("fillScale", () => {
 	});
 });
 
+describe("a letterboxed file on a screen wider than it", () => {
+	const ultrawide = { width: 3440, height: 1440 };
+
+	it("stops where the bars end, short of cropping the picture", () => {
+		// 1.85 and 2.00 pictures in a 16:9 file: narrower than the screen.
+		for (const y of [0.02, 0.055]) {
+			expect(fillScale(SCREEN, ultrawide, { x: 0, y })).toBeCloseTo(
+				1 / (1 - 2 * y),
+			);
+			expect(worthFilling(SCREEN, ultrawide, { x: 0, y })).toBe(true);
+		}
+	});
+
+	it("still fills the width when there are no bars to stop at", () => {
+		expect(fillScale(SCREEN, ultrawide, NO_BARS)).toBeCloseTo(1.344);
+	});
+});
+
 describe("worthFilling", () => {
 	const letterbox = { x: 0, y: 0.128 };
 

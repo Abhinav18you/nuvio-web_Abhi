@@ -168,8 +168,10 @@ and resets when you move to another one.
 
 The magnifier button (or `Z`) scales the picture until it fills the player, and
 crops what overflows. Subtitles stay at the bottom of the screen instead of
-being cropped with it. On an upright phone the button is hidden: filling that
-screen would cut most of the picture.
+being cropped with it. When the screen is wider than the video (an ultrawide)
+and the picture has black bars above and below, zoom stops as soon as those bars
+are out of view, so black can remain at the sides. On an upright phone the
+button is hidden: filling that screen would cut most of the picture.
 
 A video with black borders baked into the picture is zoomed on its own. The
 player samples a small frame every two seconds and looks for lines that stay

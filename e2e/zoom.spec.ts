@@ -74,6 +74,23 @@ test("a cross-origin file is measured through a CORS copy", async ({
 	expect(errors, "runtime errors").toEqual([]);
 });
 
+test("on a screen wider than the video, zoom stops where the bars end", async ({
+	page,
+}) => {
+	const errors = collectRuntimeErrors(page);
+	await page.setViewportSize({ width: 1600, height: 500 });
+	await page.goto(
+		"/dev/player?src=https://cdn.example/e2e/letterbox.webm&fill=1",
+	);
+	await page.addStyleTag({ content: ".nuvio-player { height: 300px }" });
+	await playOnLoop(page);
+	// 1 / (1 - 2 * 24 / 180); filling the width would take 2.1.
+	await expect
+		.poll(() => scale(page), { timeout: 20_000 })
+		.toBeCloseTo(1.364, 1);
+	expect(errors, "runtime errors").toEqual([]);
+});
+
 test("a video without bars is left alone, and Z zooms it", async ({ page }) => {
 	const errors = collectRuntimeErrors(page);
 	await page.setViewportSize({ width: 1600, height: 500 });
