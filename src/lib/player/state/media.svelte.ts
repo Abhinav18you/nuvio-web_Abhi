@@ -361,14 +361,16 @@ export function createPlayerMedia(deps: MediaDeps) {
 
 function createHls(HlsClass: typeof Hls, isCompanionHls: boolean) {
 	return new HlsClass({
-		maxBufferLength: 30,
+		maxBufferLength: isCompanionHls ? 60 : 30,
 		...(isCompanionHls
 			? {
 					// An EVENT manifest is an on-demand movie growing from
 					// the requested position. Never jump to the encoder's live edge.
 					startPosition: 0,
+					// Keep one segment in reserve while the EVENT playlist refreshes.
+					initialLiveManifestSize: 2,
 					lowLatencyMode: false,
-					backBufferLength: 45,
+					backBufferLength: 15,
 					manifestLoadPolicy: {
 						default: {
 							maxTimeToFirstByteMs: 35_000,
