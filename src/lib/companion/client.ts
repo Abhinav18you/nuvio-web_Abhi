@@ -7,7 +7,7 @@ import type {
 } from "./types.ts";
 
 export const DEFAULT_COMPANION_URL = "http://127.0.0.1:11470";
-export const DEFAULT_COMPANION_PORT = 11470;
+export const DEFAULT_COMPANION_PORT = 11_470;
 
 /** True when a companion URL points at `127.0.0.1` / `localhost` / `[::1]`. */
 export function isLoopbackCompanionUrl(raw: string): boolean {
@@ -213,7 +213,7 @@ export async function probeWithCompanion(
 				"x-nuvio-token": config.token.trim(),
 			},
 			body: JSON.stringify({ url: mediaUrl, headers: headers ?? {} }),
-			signal: AbortSignal.timeout(22_000),
+			signal: AbortSignal.timeout(10_000),
 		});
 		if (!res.ok) {
 			return null;
@@ -352,7 +352,12 @@ export function buildCompanionHlsUrl(
 	}
 	const safeSession = options.sessionId.replace(/[^a-zA-Z0-9_-]/g, "") || "s1";
 	const url = new URL(`${base}/hls/${safeSession}/index.m3u8`);
-	if (options.multiAudio) url.searchParams.set("multi", "1");
+	if (options.allowHevcCopy) {
+		url.searchParams.set("hevc", "1");
+	}
+	if (options.multiAudio) {
+		url.searchParams.set("multi", "1");
+	}
 	appendCommonParams(url, config, options.mediaUrl, options.headers);
 	url.searchParams.set(
 		"audio",

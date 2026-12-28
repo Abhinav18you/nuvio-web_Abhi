@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn } from "node:child_process";
+import process from "node:process";
 
 export type JobKind = "ffmpeg" | "ffprobe";
 
@@ -54,6 +55,7 @@ function terminateProcessTree(proc: ChildProcess): void {
  * and `POST /shutdown` never leave zombie processes behind.
  */
 export class ProcessRegistry {
+	readonly #stopping = new Set<Promise<void>>();
 	readonly #jobs = new Map<string, ManagedJob>();
 	#counter = 0;
 	#reaper: ReturnType<typeof setInterval> | null = null;
@@ -111,6 +113,11 @@ export class ProcessRegistry {
 			return false;
 		}
 		this.#jobs.delete(id);
+		const closed = new Promise<void>((resolve) => {
+			job.proc.once("close", () => resolve());
+		});
+		this.#stopping.add(closed);
+		void closed.then(() => this.#stopping.delete(closed));
 		terminateProcessTree(job.proc);
 		return true;
 	}
@@ -135,6 +142,9 @@ export class ProcessRegistry {
 		return ids.length;
 	}
 
+	async drain() {
+		await Promise.all(this.#stopping);
+	}
 	get activeCount(): number {
 		return this.#jobs.size;
 	}

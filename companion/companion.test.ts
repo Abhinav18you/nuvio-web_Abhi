@@ -3,14 +3,15 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import process from "node:process";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { isHlsManifest, rewriteM3u8 } from "./hls-rewrite.ts";
 import {
 	buildHlsArgs,
 	buildRemuxArgs,
 	checkBinary,
-	parseProbeOutput,
 	ProbeCache,
+	parseProbeOutput,
 	resolveBinary,
 } from "./media.ts";
 import { ProcessRegistry } from "./process-registry.ts";
@@ -22,10 +23,7 @@ import {
 	validateMediaUrl,
 	verifyToken,
 } from "./security.ts";
-import {
-	type CompanionServerHandle,
-	createCompanionServer,
-} from "./server.ts";
+import { type CompanionServerHandle, createCompanionServer } from "./server.ts";
 
 describe("companion security helpers", () => {
 	it("verifies pairing tokens in constant time", () => {
@@ -136,7 +134,13 @@ describe("companion media helpers and process registry", () => {
 		const parsed = parseProbeOutput({
 			format: { duration: "7200.5", format_name: "matroska,webm" },
 			streams: [
-				{ index: 0, codec_type: "video", codec_name: "h264", width: 1920, height: 1080 },
+				{
+					index: 0,
+					codec_type: "video",
+					codec_name: "h264",
+					width: 1920,
+					height: 1080,
+				},
 				{
 					index: 1,
 					codec_type: "audio",
@@ -253,7 +257,7 @@ describe("companion media helpers and process registry", () => {
 		// Never force -level:v 4.1 (rejects 4K with VideoToolbox -12902).
 		expect(forcedH264.args).not.toContain("-level:v");
 		expect(forcedH264.args).toContain(
-			"scale='trunc(min(1920,iw)/2)*2':-2,format=yuv420p",
+			"scale='trunc(min(1920,iw)/2)*2':-2:flags=fast_bilinear,format=yuv420p",
 		);
 
 		const macSoftwareFallback = buildHlsArgs(
@@ -277,8 +281,14 @@ describe("companion media helpers and process registry", () => {
 
 	it("tracks and kills child processes by session and on killAll", async () => {
 		const registry = new ProcessRegistry();
-		const child1 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]);
-		const child2 = spawn(process.execPath, ["-e", "setTimeout(() => {}, 10000)"]);
+		const child1 = spawn(process.execPath, [
+			"-e",
+			"setTimeout(() => {}, 10000)",
+		]);
+		const child2 = spawn(process.execPath, [
+			"-e",
+			"setTimeout(() => {}, 10000)",
+		]);
 		registry.register("ffmpeg", child1, { sessionId: "s1" });
 		registry.register("ffmpeg", child2, { sessionId: "s2" });
 		expect(registry.activeCount).toBe(2);
@@ -366,7 +376,9 @@ describe("companion HTTP server integration", () => {
 	});
 
 	it("redirects valid /pair?token=... straight to Nuvio Web and shows HTML error when invalid", async () => {
-		const bad = await fetch(`http://127.0.0.1:${companion.port}/pair?token=wrong`);
+		const bad = await fetch(
+			`http://127.0.0.1:${companion.port}/pair?token=wrong`,
+		);
 		expect(bad.status).toBe(401);
 		expect(bad.headers.get("content-type")).toContain("text/html");
 		expect(await bad.text()).toContain("Invalid or missing pairing token");

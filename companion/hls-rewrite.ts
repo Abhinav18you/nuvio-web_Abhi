@@ -83,9 +83,10 @@ export function rewriteM3u8(
 				return line;
 			}
 			if (trimmed.startsWith("#")) {
-				return line.replace(/URI="([^"]+)"/g, (_match, uri: string) => {
-					return `URI="${wrap(uri)}"`;
-				});
+				return line.replace(
+					/URI="([^"]+)"/g,
+					(_match, uri: string) => `URI="${wrap(uri)}"`,
+				);
 			}
 			return wrap(trimmed);
 		})

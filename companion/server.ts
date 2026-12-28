@@ -1,37 +1,33 @@
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createReadStream, statSync } from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import { networkInterfaces } from "node:os";
+import process from "node:process";
 import { Readable } from "node:stream";
 import { isHlsManifest, rewriteM3u8 } from "./hls-rewrite.ts";
-import { mediaDetail } from "./diagnostics.ts";
 import { HlsSessionManager } from "./hls-session.ts";
+import { readJsonBody, writeJson } from "./http.ts";
 import { renderLandingPage } from "./landing.ts";
+import { checkBinary, detectOs, ProbeCache } from "./media.ts";
 import {
-	buildRemuxArgs,
-	buildSubtitleArgs,
-	checkBinary,
-	detectOs,
-	ProbeCache,
-	resolveBinary,
-	runProbe,
-} from "./media.ts";
+	handleProbe,
+	handleRemux,
+	handleSubtitle,
+	routeHls,
+} from "./media-handlers.ts";
 import { pairingWindow, savedPairingToken } from "./pairing.ts";
 import { ProcessRegistry } from "./process-registry.ts";
 import {
 	corsHeaders,
 	extractToken,
 	parseHeadersParam,
-	sanitizeForwardHeaders,
 	validateMediaUrl,
 	verifyToken,
 } from "./security.ts";
 import type { CompanionOs, HealthResponse } from "./types.ts";
 
-export const COMPANION_VERSION = "1.1.0";
-const DEFAULT_PORT = 11470;
-const MAX_BODY_BYTES = 64 * 1024;
+export const COMPANION_VERSION = "1.2.0";
+const DEFAULT_PORT = 11_470;
+
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 
@@ -82,51 +78,6 @@ export function detectLanIpv4(): string | null {
 	return rfc1918 ?? candidates[0] ?? null;
 }
 
-function writeJson(
-	res: ServerResponse,
-	status: number,
-	body: unknown,
-	headers: Record<string, string>,
-): void {
-	const payload = JSON.stringify(body);
-	res.writeHead(status, {
-		...headers,
-		"content-type": "application/json; charset=utf-8",
-		"cache-control": "no-store",
-	});
-	res.end(payload);
-}
-
-function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
-	return new Promise((resolve, reject) => {
-		const chunks: Buffer[] = [];
-		let size = 0;
-		req.on("data", (chunk: Buffer) => {
-			size += chunk.byteLength;
-			if (size > MAX_BODY_BYTES) {
-				req.destroy();
-				reject(new Error("Request body too large"));
-				return;
-			}
-			chunks.push(chunk);
-		});
-		req.once("error", reject);
-		req.once("end", () => {
-			try {
-				const raw = Buffer.concat(chunks).toString("utf8");
-				const parsed = raw ? JSON.parse(raw) : {};
-				if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-					reject(new Error("JSON body must be an object"));
-					return;
-				}
-				resolve(parsed as Record<string, unknown>);
-			} catch {
-				reject(new Error("Invalid JSON body"));
-			}
-		});
-	});
-}
-
 function proxyBaseFromRequest(req: IncomingMessage): string {
 	const proto =
 		(req.headers["x-forwarded-proto"] as string | undefined)
@@ -148,7 +99,7 @@ async function fetchWithSafeRedirects(
 	signal: AbortSignal,
 ): Promise<{ response: Response; finalUrl: string }> {
 	let target = rawUrl;
-	let currentHeaders = { ...headers };
+	const currentHeaders = { ...headers };
 	for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
 		// biome-ignore lint/performance/noAwaitInLoops: each redirect hop depends on the previous response Location
 		const checked = await validateMediaUrl(target, {
@@ -167,8 +118,8 @@ async function fetchWithSafeRedirects(
 		}
 		const next = new URL(location, checked);
 		if (next.hostname !== checked.hostname) {
-			delete currentHeaders.authorization;
-			delete currentHeaders.cookie;
+			Reflect.deleteProperty(currentHeaders, "authorization");
+			Reflect.deleteProperty(currentHeaders, "cookie");
 		}
 		await response.body?.cancel().catch(() => undefined);
 		target = next.toString();
@@ -219,52 +170,7 @@ async function handleProxy(ctx: RequestContext): Promise<void> {
 			},
 			watcher.signal,
 		);
-		const contentType = response.headers.get("content-type");
-		if (ctx.req.method !== "HEAD" && isHlsManifest(finalUrl, contentType)) {
-			const manifestText = await response.text();
-			if (Buffer.byteLength(manifestText) > MAX_MANIFEST_BYTES) {
-				writeJson(
-					ctx.res,
-					502,
-					{ ok: false, error: "Manifest too large" },
-					ctx.cors,
-				);
-				return;
-			}
-			const rewritten = rewriteM3u8(manifestText, {
-				baseUrl: finalUrl,
-				proxyBaseUrl: proxyBaseFromRequest(ctx.req),
-				token: ctx.token,
-				headers: parseHeadersParam(ctx.url.searchParams.get("headers")),
-			});
-			ctx.res.writeHead(response.status, {
-				...ctx.cors,
-				"content-type": "application/vnd.apple.mpegurl; charset=utf-8",
-				"cache-control": "no-store",
-			});
-			ctx.res.end(rewritten);
-			return;
-		}
-		const outHeaders: Record<string, string> = {
-			...ctx.cors,
-			"content-type": contentType || "application/octet-stream",
-			"cache-control": "no-store",
-			"x-content-type-options": "nosniff",
-		};
-		for (const name of PASSED_PROXY_HEADERS) {
-			const value = response.headers.get(name);
-			if (value) {
-				outHeaders[name] = value;
-			}
-		}
-		ctx.res.writeHead(response.status, outHeaders);
-		if (ctx.req.method === "HEAD" || !response.body) {
-			ctx.res.end();
-			return;
-		}
-		const nodeStream = Readable.fromWeb(response.body as never);
-		nodeStream.on("error", () => ctx.res.destroy());
-		nodeStream.pipe(ctx.res);
+		await sendProxyResponse(ctx, response, finalUrl);
 	} catch (error) {
 		if (!ctx.res.headersSent) {
 			const message = error instanceof Error ? error.message : "Proxy failed";
@@ -282,307 +188,7 @@ async function handleProxy(ctx: RequestContext): Promise<void> {
 	}
 }
 
-async function handleProbe(ctx: RequestContext): Promise<void> {
-	try {
-		const body = await readJsonBody(ctx.req);
-		const checked = await validateMediaUrl(body.url as string | undefined, {
-			allowLoopback: ctx.allowLoopback,
-			skipDns: ctx.skipDns,
-		});
-		const headers = sanitizeForwardHeaders(body.headers);
-		const probed = await runProbe(
-			checked.toString(),
-			headers,
-			ctx.registry,
-			ctx.probeCache,
-		);
-		writeJson(ctx.res, 200, probed, ctx.cors);
-	} catch (error) {
-		const message =
-			mediaDetail(error instanceof Error ? error.message : "Probe failed") ||
-			"Probe failed";
-		process.stderr.write(`[probe] ${message}\n`);
-		const status =
-			message.includes("blocked") ||
-			message.includes("Missing") ||
-			message.includes("Invalid") ||
-			message.includes("Only http")
-				? 400
-				: 502;
-		writeJson(ctx.res, status, { ok: false, error: message }, ctx.cors);
-	}
-}
-
-async function handleHlsPlaylist(
-	ctx: RequestContext,
-	sessionId: string,
-): Promise<void> {
-	const rawUrl = ctx.url.searchParams.get("url");
-	const forward = parseHeadersParam(ctx.url.searchParams.get("headers"));
-	const audioIndex = Number(ctx.url.searchParams.get("audio") ?? "0") || 0;
-	const start = Number(ctx.url.searchParams.get("start") ?? "0") || 0;
-	const forceVideoTranscode = ctx.url.searchParams.get("vtranscode") === "1";
-
-	let checked: URL;
-	try {
-		checked = await validateMediaUrl(rawUrl, {
-			allowLoopback: ctx.allowLoopback,
-			skipDns: ctx.skipDns,
-		});
-	} catch (error) {
-		const message = error instanceof Error ? error.message : "Invalid URL";
-		writeJson(ctx.res, 400, { ok: false, error: message }, ctx.cors);
-		return;
-	}
-
-	const probed = ctx.probeCache.get(checked.toString(), forward);
-	const audioTrack = probed?.audioTracks.find((t) => t.index === audioIndex);
-	if (ctx.res.destroyed) return;
-	if (probed && !audioTrack && audioIndex > 0) {
-		writeJson(
-			ctx.res,
-			400,
-			{ ok: false, error: "Selected audio track is unavailable" },
-			ctx.cors,
-		);
-		return;
-	}
-	const multi =
-		ctx.url.searchParams.get("multi") === "1" &&
-		probed &&
-		probed.audioTracks.length <= 8;
-	const started = await ctx.hlsManager.ensureSession(sessionId, {
-		audioTracks: multi ? probed.audioTracks : undefined,
-		url: checked.toString(),
-		headers: forward,
-		audioIndex,
-		start,
-		videoCodec:
-			ctx.url.searchParams.get("vcodec") ?? probed?.videoCodec ?? null,
-		audioCodec: audioTrack?.codec ?? null,
-		audioChannels: audioTrack?.channels ?? null,
-		allowHevcCopy: false,
-		forceVideoTranscode,
-		os: ctx.os,
-	});
-	if (!started.ok) {
-		writeJson(
-			ctx.res,
-			started.status,
-			{ ok: false, error: started.error },
-			ctx.cors,
-		);
-		return;
-	}
-	servePlaylist(ctx, sessionId, "index.m3u8");
-}
-
-function servePlaylist(
-	ctx: RequestContext,
-	sessionId: string,
-	name: string,
-): void {
-	const failure = ctx.hlsManager.failure(sessionId);
-	if (failure) {
-		writeJson(ctx.res, 502, { ok: false, error: failure }, ctx.cors);
-		return;
-	}
-	const playlist = ctx.hlsManager.readPlaylist(sessionId, ctx.token, name);
-	if (!playlist) {
-		writeJson(
-			ctx.res,
-			404,
-			{ ok: false, error: "Playlist expired or unavailable" },
-			ctx.cors,
-		);
-		return;
-	}
-	ctx.res.writeHead(200, {
-		...ctx.cors,
-		"content-type": "application/vnd.apple.mpegurl; charset=utf-8",
-		"cache-control": "no-store",
-	});
-	ctx.res.end(playlist);
-}
-
-function handleHlsSegment(
-	ctx: RequestContext,
-	sessionId: string,
-	filename: string,
-): void {
-	const segmentPath = ctx.hlsManager.resolveSegmentPath(sessionId, filename);
-	if (!segmentPath) {
-		writeJson(
-			ctx.res,
-			404,
-			{ ok: false, error: "Segment not found" },
-			ctx.cors,
-		);
-		return;
-	}
-	const stat = statSync(segmentPath);
-	ctx.res.writeHead(200, {
-		...ctx.cors,
-		"content-type": "video/mp2t",
-		"content-length": String(stat.size),
-		"cache-control": "no-store",
-	});
-	createReadStream(segmentPath)
-		.on("error", () => ctx.res.destroy())
-		.pipe(ctx.res);
-}
-
-async function handleRemux(ctx: RequestContext): Promise<void> {
-	const rawUrl = ctx.url.searchParams.get("url");
-	const forward = parseHeadersParam(ctx.url.searchParams.get("headers"));
-	const sessionId = ctx.url.searchParams.get("session")?.trim() || null;
-	const audioIndex = Number(ctx.url.searchParams.get("audio") ?? "0") || 0;
-	const start = Number(ctx.url.searchParams.get("start") ?? "0") || 0;
-	const allowHevcCopy = ctx.url.searchParams.get("hevc") === "1";
-	const forceVideoTranscode = ctx.url.searchParams.get("vtranscode") === "1";
-
-	let checked: URL;
-	try {
-		checked = await validateMediaUrl(rawUrl, {
-			allowLoopback: ctx.allowLoopback,
-			skipDns: ctx.skipDns,
-		});
-	} catch (error) {
-		const message = error instanceof Error ? error.message : "Invalid URL";
-		writeJson(ctx.res, 400, { ok: false, error: message }, ctx.cors);
-		return;
-	}
-
-	if (sessionId) {
-		ctx.registry.killBySession(sessionId);
-	}
-
-	const probed = ctx.probeCache.get(checked.toString(), forward);
-	const audioTrack = probed?.audioTracks.find((t) => t.index === audioIndex);
-	const plan = buildRemuxArgs({
-		url: checked.toString(),
-		headers: forward,
-		audioIndex,
-		start,
-		videoCodec:
-			ctx.url.searchParams.get("vcodec") ?? probed?.videoCodec ?? null,
-		audioCodec: audioTrack?.codec ?? null,
-		audioChannels: audioTrack?.channels ?? null,
-		allowHevcCopy,
-		forceVideoTranscode,
-		os: ctx.os,
-	});
-
-	const proc = spawn(resolveBinary("ffmpeg"), plan.args, {
-		stdio: ["ignore", "pipe", "pipe"],
-		windowsHide: true,
-	});
-	const jobId = ctx.registry.register("ffmpeg", proc, { sessionId });
-
-	const cleanup = () => {
-		ctx.registry.kill(jobId);
-	};
-	ctx.req.once("aborted", cleanup);
-	ctx.res.once("close", cleanup);
-
-	const stderrChunks: Buffer[] = [];
-	proc.stderr.on("data", (chunk: Buffer) => {
-		if (stderrChunks.length < 16) {
-			stderrChunks.push(chunk);
-		}
-	});
-
-	ctx.res.writeHead(200, {
-		...ctx.cors,
-		"content-type": "video/mp4",
-		"cache-control": "no-store",
-		"x-nuvio-remux-mode": `v:${plan.videoMode},a:${plan.audioMode}`,
-	});
-
-	proc.stdout.pipe(ctx.res);
-	proc.once("error", () => {
-		if (!ctx.res.headersSent) {
-			writeJson(
-				ctx.res,
-				502,
-				{ ok: false, error: "FFmpeg failed to start" },
-				ctx.cors,
-			);
-		} else {
-			ctx.res.destroy();
-		}
-	});
-	proc.once("close", (code) => {
-		ctx.req.removeListener("aborted", cleanup);
-		ctx.res.removeListener("close", cleanup);
-		if (code && code !== 0 && code !== 255) {
-			const detail = Buffer.concat(stderrChunks).toString("utf8").trim();
-			if (detail) {
-				process.stderr.write(
-					`[remux] ffmpeg exit ${code}: ${mediaDetail(detail)}\n`,
-				);
-			}
-		}
-		if (!ctx.res.writableEnded) {
-			ctx.res.end();
-		}
-	});
-}
-
-async function handleSubtitle(ctx: RequestContext): Promise<void> {
-	const rawUrl = ctx.url.searchParams.get("url");
-	const forward = parseHeadersParam(ctx.url.searchParams.get("headers"));
-	const index = Number(ctx.url.searchParams.get("index") ?? "0") || 0;
-	let checked: URL;
-	try {
-		checked = await validateMediaUrl(rawUrl, {
-			allowLoopback: ctx.allowLoopback,
-			skipDns: ctx.skipDns,
-		});
-	} catch (error) {
-		const message = error instanceof Error ? error.message : "Invalid URL";
-		writeJson(ctx.res, 400, { ok: false, error: message }, ctx.cors);
-		return;
-	}
-	const proc = spawn(
-		resolveBinary("ffmpeg"),
-		buildSubtitleArgs(checked.toString(), forward, index),
-		{ stdio: ["ignore", "pipe", "pipe"], windowsHide: true },
-	);
-	const jobId = ctx.registry.register("ffmpeg", proc, { maxRuntimeMs: 60_000 });
-	const stderrChunks: Buffer[] = [];
-	proc.stderr.on("data", (chunk: Buffer) => {
-		if (stderrChunks.length < 16) {
-			stderrChunks.push(chunk);
-		}
-	});
-	const cleanup = () => ctx.registry.kill(jobId);
-	ctx.req.once("aborted", cleanup);
-	ctx.res.once("close", cleanup);
-	ctx.res.writeHead(200, {
-		...ctx.cors,
-		"content-type": "text/vtt; charset=utf-8",
-		"cache-control": "no-store",
-	});
-	proc.stdout.pipe(ctx.res);
-	proc.once("close", (code) => {
-		ctx.req.removeListener("aborted", cleanup);
-		ctx.res.removeListener("close", cleanup);
-		if (code && code !== 0 && code !== 255) {
-			const detail = Buffer.concat(stderrChunks).toString("utf8").trim();
-			if (detail) {
-				process.stderr.write(
-					`[subtitle] ffmpeg exit ${code}: ${mediaDetail(detail)}\n`,
-				);
-			}
-		}
-		if (!ctx.res.writableEnded) {
-			ctx.res.end();
-		}
-	});
-}
-
-interface RequestContext {
+export interface RequestContext {
 	pairing?: ReturnType<typeof pairingWindow>;
 	req: IncomingMessage;
 	res: ServerResponse;
@@ -693,7 +299,7 @@ function handleLanding(ctx: RequestContext, error?: string): void {
 
 function handlePair(ctx: RequestContext): void {
 	const provided = extractToken(ctx.req.headers, ctx.url);
-	if (!verifyToken(provided, ctx.token) && !ctx.pairing?.accept(provided)) {
+	if (!(verifyToken(provided, ctx.token) || ctx.pairing?.accept(provided))) {
 		handleLanding(
 			ctx,
 			"Invalid or missing pairing token. Copy the exact token or Pair Link from your terminal.",
@@ -720,42 +326,8 @@ function handlePair(ctx: RequestContext): void {
 }
 
 async function routeRequest(ctx: RequestContext): Promise<void> {
-	if (ctx.req.method === "OPTIONS") {
-		ctx.res.writeHead(204, ctx.cors);
-		ctx.res.end();
-		return;
-	}
 	const path = ctx.url.pathname;
-	if (path === "/favicon.ico") {
-		ctx.res.writeHead(204, ctx.cors);
-		ctx.res.end();
-		return;
-	}
-	if (path === "/" && ctx.req.method === "GET") {
-		handleLanding(ctx);
-		return;
-	}
-	if (path === "/pair" && ctx.req.method === "POST") {
-		const body = await readJsonBody(ctx.req);
-		if (typeof body.code === "string" && ctx.pairing?.accept(body.code)) {
-			writeJson(ctx.res, 200, { token: ctx.token }, ctx.cors);
-		} else {
-			writeJson(
-				ctx.res,
-				401,
-				{ ok: false, error: "Invalid or expired pairing code" },
-				ctx.cors,
-			);
-		}
-		return;
-	}
-	if (path === "/pair" && ctx.req.method === "GET") {
-		handlePair(ctx);
-		return;
-	}
-	if (path === "/health" && ctx.req.method === "GET") {
-		if (ctx.req.headers["x-nuvio-token"] && !requireAuth(ctx)) return;
-		handleHealth(ctx);
+	if (await publicRoute(ctx, path)) {
 		return;
 	}
 	if (!requireAuth(ctx)) {
@@ -786,22 +358,7 @@ async function routeRequest(ctx: RequestContext): Promise<void> {
 		await handleRemux(ctx);
 		return;
 	}
-	const hlsMatch = path.match(/^\/hls\/([a-zA-Z0-9_-]{1,64})\/([^/]+)$/);
-	if (hlsMatch?.[2] === "close" && ctx.req.method === "POST") {
-		ctx.hlsManager.remove(hlsMatch[1]);
-		ctx.res.writeHead(204, ctx.cors);
-		ctx.res.end();
-		return;
-	}
-	if (hlsMatch && ctx.req.method === "GET") {
-		const [, sessionId, file] = hlsMatch;
-		if (file === "index.m3u8") {
-			await handleHlsPlaylist(ctx, sessionId);
-		} else if (/^track_\d\.m3u8$/.test(file)) {
-			servePlaylist(ctx, sessionId, file);
-		} else {
-			handleHlsSegment(ctx, sessionId, file);
-		}
+	if (await routeHls(ctx, path)) {
 		return;
 	}
 	if (path === "/subtitle" && ctx.req.method === "GET") {
@@ -863,7 +420,7 @@ export async function createCompanionServer(
 	});
 
 	function shutdown(): Promise<number> {
-		if (closing) {
+		if (closing !== null) {
 			return closing;
 		}
 		closing = (async () => {
@@ -874,6 +431,7 @@ export async function createCompanionServer(
 				server.close(() => resolve());
 				server.closeAllConnections?.();
 			});
+			await registry.drain();
 			options.onShutdown?.();
 			return killed;
 		})();
@@ -909,7 +467,7 @@ async function startCli(): Promise<void> {
 	const portArg = process.env.NUVIO_COMPANION_PORT ?? process.argv[2];
 	const parsedPort = portArg ? Number(portArg) : DEFAULT_PORT;
 	const port =
-		Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65535
+		Number.isInteger(parsedPort) && parsedPort > 0 && parsedPort <= 65_535
 			? parsedPort
 			: DEFAULT_PORT;
 	const token =
@@ -981,4 +539,105 @@ async function startCli(): Promise<void> {
 
 if (isMainModule()) {
 	void startCli();
+}
+
+async function sendProxyResponse(
+	ctx: RequestContext,
+	response: Response,
+	finalUrl: string,
+) {
+	const contentType = response.headers.get("content-type");
+	if (ctx.req.method !== "HEAD" && isHlsManifest(finalUrl, contentType)) {
+		const manifestText = await response.text();
+		if (Buffer.byteLength(manifestText) > MAX_MANIFEST_BYTES) {
+			writeJson(
+				ctx.res,
+				502,
+				{ ok: false, error: "Manifest too large" },
+				ctx.cors,
+			);
+			return;
+		}
+		const rewritten = rewriteM3u8(manifestText, {
+			baseUrl: finalUrl,
+			proxyBaseUrl: proxyBaseFromRequest(ctx.req),
+			token: ctx.token,
+			headers: parseHeadersParam(ctx.url.searchParams.get("headers")),
+		});
+		ctx.res.writeHead(response.status, {
+			...ctx.cors,
+			"content-type": "application/vnd.apple.mpegurl; charset=utf-8",
+			"cache-control": "no-store",
+		});
+		ctx.res.end(rewritten);
+		return;
+	}
+	const outHeaders: Record<string, string> = {
+		...ctx.cors,
+		"content-type": contentType || "application/octet-stream",
+		"cache-control": "no-store",
+		"x-content-type-options": "nosniff",
+	};
+	for (const name of PASSED_PROXY_HEADERS) {
+		const value = response.headers.get(name);
+		if (value) {
+			outHeaders[name] = value;
+		}
+	}
+	ctx.res.writeHead(response.status, outHeaders);
+	if (ctx.req.method === "HEAD" || !response.body) {
+		ctx.res.end();
+		return;
+	}
+	const nodeStream = Readable.fromWeb(response.body as never);
+	nodeStream.on("error", () => ctx.res.destroy());
+	nodeStream.pipe(ctx.res);
+}
+
+async function publicRoute(ctx: RequestContext, path: string) {
+	if (ctx.req.method === "OPTIONS") {
+		ctx.res.writeHead(204, ctx.cors);
+		ctx.res.end();
+		return true;
+	}
+
+	if (path === "/favicon.ico") {
+		ctx.res.writeHead(204, ctx.cors);
+		ctx.res.end();
+		return true;
+	}
+	if (path === "/" && ctx.req.method === "GET") {
+		handleLanding(ctx);
+		return true;
+	}
+	if (path === "/pair" && ctx.req.method === "POST") {
+		await exchangeCode(ctx);
+		return true;
+	}
+	if (path === "/pair" && ctx.req.method === "GET") {
+		handlePair(ctx);
+		return true;
+	}
+	if (path === "/health" && ctx.req.method === "GET") {
+		if (ctx.req.headers["x-nuvio-token"] && !requireAuth(ctx)) {
+			return true;
+		}
+		handleHealth(ctx);
+		return true;
+	}
+	return false;
+}
+
+async function exchangeCode(ctx: RequestContext) {
+	const body = await readJsonBody(ctx.req);
+	if (typeof body.code === "string" && ctx.pairing?.accept(body.code)) {
+		writeJson(ctx.res, 200, { token: ctx.token }, ctx.cors);
+	} else {
+		writeJson(
+			ctx.res,
+			401,
+			{ ok: false, error: "Invalid or expired pairing code" },
+			ctx.cors,
+		);
+	}
 }

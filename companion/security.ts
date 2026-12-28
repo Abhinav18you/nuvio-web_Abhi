@@ -22,7 +22,7 @@ export function verifyToken(
 	provided: string | null | undefined,
 	expected: string,
 ): boolean {
-	if (!provided || !expected) {
+	if (!(provided && expected)) {
 		return false;
 	}
 	return timingSafeEqual(sha256(provided), sha256(expected));
@@ -49,9 +49,7 @@ export function extractToken(
 }
 
 /** Sanitizes user/addon-supplied request headers, rejecting CRLF injection. */
-export function sanitizeForwardHeaders(
-	raw: unknown,
-): Record<string, string> {
+export function sanitizeForwardHeaders(raw: unknown): Record<string, string> {
 	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
 		return {};
 	}
@@ -73,9 +71,7 @@ export function sanitizeForwardHeaders(
 }
 
 /** Parses optional JSON-encoded `headers` query param cleanly. */
-export function parseHeadersParam(
-	raw: string | null,
-): Record<string, string> {
+export function parseHeadersParam(raw: string | null): Record<string, string> {
 	if (!raw) {
 		return {};
 	}
@@ -90,7 +86,7 @@ export function parseHeadersParam(
 export function formatFfmpegHeaders(headers: Record<string, string>): string {
 	const lines: string[] = [];
 	for (const [key, value] of Object.entries(headers)) {
-		if (!/[\r\n\0]/.test(key) && !/[\r\n\0]/.test(value)) {
+		if (!(/[\r\n\0]/.test(key) || /[\r\n\0]/.test(value))) {
 			lines.push(`${key}: ${value}`);
 		}
 	}
@@ -128,7 +124,10 @@ function isBlockedIpv6(ip: string, allowLoopback: boolean): boolean {
 	if (normalized === "::" || normalized === "0:0:0:0:0:0:0:0") {
 		return true;
 	}
-	if (!allowLoopback && (normalized === "::1" || normalized === "0:0:0:0:0:0:0:1")) {
+	if (
+		!allowLoopback &&
+		(normalized === "::1" || normalized === "0:0:0:0:0:0:0:1")
+	) {
 		return true;
 	}
 	const mappedMatch = normalized.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
@@ -188,10 +187,38 @@ export async function validateMediaUrl(
 	}
 	if (
 		!allowLoopback &&
-		(host.toLowerCase() === "localhost" || host.toLowerCase().endsWith(".localhost"))
+		(host.toLowerCase() === "localhost" ||
+			host.toLowerCase().endsWith(".localhost"))
 	) {
 		throw new Error("Loopback host is blocked");
 	}
+	await validateDns(host, allowLoopback, options);
+	return parsed;
+}
+
+/** CORS headers allowing Nuvio Web (desktop/iPad/tunnel) to call the companion. */
+export function corsHeaders(
+	origin?: string | string[],
+): Record<string, string> {
+	const value =
+		typeof origin === "string" && origin.trim() ? origin.trim() : "*";
+	return {
+		"access-control-allow-origin": value,
+		"access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
+		"access-control-allow-headers":
+			"Content-Type, Range, Authorization, x-nuvio-token",
+		"access-control-expose-headers":
+			"Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Nuvio-Remux-Mode",
+		"access-control-max-age": "86400",
+		vary: "Origin",
+	};
+}
+
+async function validateDns(
+	host: string,
+	allowLoopback: boolean,
+	options: UrlValidationOptions,
+) {
 	if (!options.skipDns) {
 		const answers = await lookup(host, { all: true }).catch(() => {
 			throw new Error("Could not resolve media host");
@@ -205,21 +232,4 @@ export async function validateMediaUrl(
 			}
 		}
 	}
-	return parsed;
-}
-
-/** CORS headers allowing Nuvio Web (desktop/iPad/tunnel) to call the companion. */
-export function corsHeaders(origin?: string | string[]): Record<string, string> {
-	const value =
-		typeof origin === "string" && origin.trim() ? origin.trim() : "*";
-	return {
-		"access-control-allow-origin": value,
-		"access-control-allow-methods": "GET, HEAD, POST, OPTIONS",
-		"access-control-allow-headers":
-			"Content-Type, Range, Authorization, x-nuvio-token",
-		"access-control-expose-headers":
-			"Content-Length, Content-Range, Accept-Ranges, Content-Type, X-Nuvio-Remux-Mode",
-		"access-control-max-age": "86400",
-		vary: "Origin",
-	};
 }

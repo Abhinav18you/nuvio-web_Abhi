@@ -1,5 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import process from "node:process";
 import type { ProcessRegistry } from "./process-registry.ts";
 import { formatFfmpegHeaders } from "./security.ts";
 import type {
@@ -22,7 +23,7 @@ const TEXT_SUBTITLE_CODECS = new Set([
 	"text",
 ]);
 
-const PROBE_TIMEOUT_MS = 20_000;
+const PROBE_TIMEOUT_MS = 8000;
 const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
 const PROBE_CACHE_MAX = 64;
 
@@ -136,20 +137,7 @@ export function parseProbeOutput(raw: FfprobeOutput): ProbeResponse {
 		}
 	}
 
-	const parsedDuration = Number(raw.format?.duration);
-	return {
-		ok: true,
-		videoCodec: video?.codec_name?.toLowerCase() ?? null,
-		videoWidth: typeof video?.width === "number" ? video.width : null,
-		videoHeight: typeof video?.height === "number" ? video.height : null,
-		duration:
-			Number.isFinite(parsedDuration) && parsedDuration > 0
-				? parsedDuration
-				: null,
-		formatName: raw.format?.format_name ?? null,
-		audioTracks,
-		subtitleTracks,
-	};
+	return probeMetadata(raw, video, audioTracks, subtitleTracks);
 }
 
 interface CacheEntry {
@@ -158,6 +146,7 @@ interface CacheEntry {
 }
 
 export class ProbeCache {
+	readonly pending = new Map<string, Promise<ProbeResponse>>();
 	readonly #entries = new Map<string, CacheEntry>();
 
 	static keyFor(url: string, headers: Record<string, string>): string {
@@ -198,6 +187,15 @@ export class ProbeCache {
 	}
 }
 
+function inputHeaders(url: string, headers: Record<string, string>) {
+	if (!/^https?:\/\//i.test(url)) {
+		return [];
+	}
+	const { "user-agent": agent = "Mozilla/5.0 Nuvio/1.2", ...extra } = headers;
+	const formatted = formatFfmpegHeaders(extra);
+	return ["-user_agent", agent, ...(formatted ? ["-headers", formatted] : [])];
+}
+
 export function runProbe(
 	url: string,
 	headers: Record<string, string>,
@@ -208,21 +206,25 @@ export function runProbe(
 	if (cached) {
 		return Promise.resolve(cached);
 	}
-	const args: string[] = ["-v", "error", "-print_format", "json"];
-	const formattedHeaders = formatFfmpegHeaders(headers);
-	if (formattedHeaders) {
-		args.push("-headers", formattedHeaders);
+	const key = ProbeCache.keyFor(url, headers);
+	const pending = cache.pending.get(key);
+	if (pending !== undefined) {
+		return pending;
 	}
+	const args: string[] = ["-v", "error", "-print_format", "json"];
 	args.push(
+		...inputHeaders(url, headers),
+		"-rw_timeout",
+		"6000000",
 		"-analyzeduration",
-		"5000000",
+		"2M",
 		"-probesize",
-		"5000000",
+		"3M",
 		"-show_format",
 		"-show_streams",
 		url,
 	);
-	return new Promise<ProbeResponse>((resolve, reject) => {
+	const task = new Promise<ProbeResponse>((resolve, reject) => {
 		const proc = spawn(resolveBinary("ffprobe"), args, {
 			stdio: ["ignore", "pipe", "pipe"],
 			windowsHide: true,
@@ -232,9 +234,10 @@ export function runProbe(
 		});
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
+		let timedOut = false;
 		const timer = setTimeout(() => {
+			timedOut = true;
 			registry.kill(jobId);
-			reject(new Error("ffprobe timed out"));
 		}, PROBE_TIMEOUT_MS);
 
 		proc.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
@@ -245,6 +248,10 @@ export function runProbe(
 		});
 		proc.once("close", (code) => {
 			clearTimeout(timer);
+			if (timedOut) {
+				reject(new Error("Upstream probe timed out"));
+				return;
+			}
 			if (code !== 0) {
 				const detail = Buffer.concat(stderr).toString("utf8").trim();
 				reject(new Error(detail || `ffprobe exited with ${code}`));
@@ -261,6 +268,8 @@ export function runProbe(
 			}
 		});
 	});
+	cache.pending.set(key, task);
+	return task.finally(() => cache.pending.delete(key));
 }
 
 function shouldCopyVideo(options: RemuxRequestOptions): boolean {
@@ -289,7 +298,8 @@ function shouldCopyAudio(options: RemuxRequestOptions): boolean {
 // Cap transcoded H.264 width at 1920px with even dimensions and 8-bit yuv420p:
 // prevents Apple VideoToolbox -12902 (kVTParameterErr) on 4K/10-bit/odd inputs
 // and keeps mobile CPU/bandwidth fast.
-const SAFE_VIDEO_FILTER = "scale='trunc(min(1920,iw)/2)*2':-2,format=yuv420p";
+const SAFE_VIDEO_FILTER =
+	"scale='trunc(min(1920,iw)/2)*2':-2:flags=fast_bilinear,format=yuv420p";
 
 function appendTranscodeVideoArgs(
 	args: string[],
@@ -306,6 +316,8 @@ function appendTranscodeVideoArgs(
 		args.push(
 			"-c:v",
 			"h264_videotoolbox",
+			"-realtime",
+			"true",
 			"-b:v",
 			"5500k",
 			"-allow_sw",
@@ -322,7 +334,9 @@ function appendTranscodeVideoArgs(
 			"-c:v",
 			"libx264",
 			"-preset",
-			"veryfast",
+			"ultrafast",
+			"-tune",
+			"zerolatency",
 			"-crf",
 			"23",
 			"-profile:v",
@@ -334,7 +348,14 @@ function appendTranscodeVideoArgs(
 		);
 	}
 	if (mode === "hls") {
-		args.push("-force_key_frames", "expr:gte(t,n_forced*2)");
+		args.push(
+			"-keyint_min",
+			"48",
+			"-sc_threshold",
+			"0",
+			"-force_key_frames",
+			"expr:gte(t,n_forced*2)",
+		);
 	}
 	return useVideoToolbox ? "videotoolbox" : "libx264";
 }
@@ -414,7 +435,7 @@ export function buildRemuxArgs(options: RemuxRequestOptions): {
 }
 
 /**
- * Pure FFmpeg CLI argument builder for universal MPEG-TS HLS playback across
+ * Pure FFmpeg CLI argument builder for MPEG-TS or fMP4 HLS playback across
  * Safari (Mac & iPadOS), Brave, Helium, Chrome, and Android.
  */
 export function buildHlsArgs(
@@ -426,46 +447,19 @@ export function buildHlsArgs(
 	videoEncoder: "videotoolbox" | "libx264" | null;
 	audioMode: "copy" | "transcode";
 } {
-	const args: string[] = ["-hide_banner", "-loglevel", "error"];
-	const formattedHeaders = formatFfmpegHeaders(options.headers ?? {});
-	if (formattedHeaders) {
-		args.push("-headers", formattedHeaders);
-	}
-	if (/^https?:\/\//i.test(options.url)) {
+	const { args, copyVideo, fmp4 } = hlsInput(options);
+	const { tracks, multi } = mapInputs(args, options);
+	if (fmp4) {
 		args.push(
-			"-reconnect",
-			"1",
-			"-reconnect_streamed",
-			"1",
-			"-reconnect_delay_max",
-			"5",
+			"-tag:v",
+			"hvc1",
+			"-hls_segment_type",
+			"fmp4",
+			"-hls_fmp4_init_filename",
+			multi ? "init_%v.mp4" : "init.mp4",
 		);
 	}
-	// Fail stalled upstream reads instead of leaving an endless EVENT playlist.
-	if (/^https?:\/\//i.test(options.url)) {
-		args.push("-rw_timeout", "15000000");
-	}
-	const start =
-		Number.isFinite(options.start) && options.start > 0 ? options.start : 0;
-	if (start > 0) {
-		args.push("-ss", start.toFixed(3));
-	}
-	const tracks = options.audioTracks ?? [];
-	const multi = tracks.length > 1;
-	args.push("-i", options.url, "-map", "0:v:0");
-	if (multi) {
-		for (const track of tracks) {
-			args.push("-map", `0:a:${track.index}`);
-		}
-	} else {
-		const index = Math.max(0, Math.floor(options.audioIndex));
-		args.push("-map", `0:a:${index}${index === 0 ? "?" : ""}`);
-	}
-
-	// In MPEG-TS HLS, only H.264 is universally supported across Chromium + WebKit.
-	const copyVideo =
-		!options.forceVideoTranscode &&
-		options.videoCodec?.toLowerCase() === "h264";
+	const extension = fmp4 ? "m4s" : "ts";
 	let videoEncoder: "videotoolbox" | "libx264" | null = null;
 	if (copyVideo) {
 		args.push("-c:v", "copy");
@@ -491,6 +485,10 @@ export function buildHlsArgs(
 		"-dn",
 		"-f",
 		"hls",
+		"-hls_flags",
+		"independent_segments+temp_file",
+		"-hls_init_time",
+		"1",
 		"-hls_time",
 		"2",
 		"-hls_list_size",
@@ -498,7 +496,9 @@ export function buildHlsArgs(
 		"-hls_playlist_type",
 		"event",
 		"-hls_segment_filename",
-		multi ? `${outputDir}/seg_%v_%05d.ts` : `${outputDir}/seg_%05d.ts`,
+		multi
+			? `${outputDir}/seg_%v_%05d.${extension}`
+			: `${outputDir}/seg_%05d.${extension}`,
 		multi ? `${outputDir}/track_%v.m3u8` : `${outputDir}/index.m3u8`,
 	);
 
@@ -530,4 +530,92 @@ export function buildSubtitleArgs(
 		"pipe:1",
 	);
 	return args;
+}
+
+function hlsInput(options: RemuxRequestOptions) {
+	const args: string[] = ["-hide_banner", "-loglevel", "error"];
+	args.push(
+		"-progress",
+		"pipe:1",
+		"-stats_period",
+		"0.25",
+		"-fflags",
+		"+genpts+discardcorrupt",
+		"-analyzeduration",
+		"3M",
+		"-probesize",
+		"5M",
+		...inputHeaders(options.url, options.headers ?? {}),
+	);
+	if (/^https?:\/\//i.test(options.url)) {
+		args.push(
+			"-rw_timeout",
+			"15000000",
+			"-reconnect",
+			"1",
+			"-reconnect_streamed",
+			"1",
+			"-reconnect_on_network_error",
+			"1",
+			"-reconnect_delay_max",
+			"3",
+			"-multiple_requests",
+			"1",
+		);
+	}
+	const copyVideo = shouldCopyVideo(options);
+	const fmp4 = copyVideo && options.videoCodec?.toLowerCase() === "hevc";
+	if (
+		!copyVideo &&
+		(options.videoEncoder
+			? options.videoEncoder === "videotoolbox"
+			: options.os === "macos") &&
+		["hevc", "h264"].includes(options.videoCodec?.toLowerCase() ?? "")
+	) {
+		args.push("-hwaccel", "videotoolbox");
+	}
+	const start =
+		Number.isFinite(options.start) && options.start > 0 ? options.start : 0;
+	if (start > 0) {
+		args.push("-ss", start.toFixed(3));
+	}
+	return { args, copyVideo, fmp4 };
+}
+
+function probeMetadata(
+	raw: FfprobeOutput,
+	video: FfprobeStream | undefined,
+	audioTracks: AudioTrackInfo[],
+	subtitleTracks: SubtitleTrackInfo[],
+): ProbeResponse {
+	const parsedDuration = Number(raw.format?.duration);
+	return {
+		ok: true,
+		videoCodec: video?.codec_name?.toLowerCase() ?? null,
+		videoWidth: typeof video?.width === "number" ? video.width : null,
+		videoHeight: typeof video?.height === "number" ? video.height : null,
+		duration:
+			Number.isFinite(parsedDuration) && parsedDuration > 0
+				? parsedDuration
+				: null,
+		formatName: raw.format?.format_name ?? null,
+		audioTracks,
+		subtitleTracks,
+	};
+}
+
+function mapInputs(args: string[], options: RemuxRequestOptions) {
+	const tracks = options.audioTracks ?? [];
+	const multi = tracks.length > 1;
+	args.push("-i", options.url, "-map", "0:v:0");
+	if (multi) {
+		for (const track of tracks) {
+			args.push("-map", `0:a:${track.index}`);
+		}
+	} else {
+		const index = Math.max(0, Math.floor(options.audioIndex));
+		args.push("-map", `0:a:${index}${index === 0 ? "?" : ""}`);
+	}
+
+	return { tracks, multi };
 }

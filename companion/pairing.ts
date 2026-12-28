@@ -16,22 +16,27 @@ export function savedPairingToken(
 			mode: 0o600,
 		});
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") {
+			throw error;
+		}
 	}
 	const token = readFileSync(file, "utf8").trim();
-	if (!/^[a-f0-9]{64}$/.test(token))
+	if (!/^[a-f0-9]{64}$/.test(token)) {
 		throw new Error("Invalid companion pairing-key file");
+	}
 	return token;
 }
 
 export function pairingWindow() {
-	const code = randomInt(10000000, 100000000).toString();
+	const code = randomInt(10_000_000, 100_000_000).toString();
 	const until = Date.now() + 10 * 60_000;
 	let attempts = 10;
 	return {
 		code,
 		accept(value: string | null) {
-			if (!value || Date.now() >= until || attempts <= 0) return false;
+			if (!value || Date.now() >= until || attempts <= 0) {
+				return false;
+			}
 			attempts--;
 			return verifyToken(value, code);
 		},

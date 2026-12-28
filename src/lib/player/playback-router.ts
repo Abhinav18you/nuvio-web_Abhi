@@ -126,7 +126,13 @@ function isUnsupportedContainerFormat(formatName: string | null): boolean {
 
 function needsRemux(
 	input: PlaybackRouteInput,
-): "audio-switch" | "audio-codec" | "video-codec" | "container" | "manual" | null {
+):
+	| "audio-switch"
+	| "audio-codec"
+	| "video-codec"
+	| "container"
+	| "manual"
+	| null {
 	if (input.remuxRequested || input.forceVideoTranscode) {
 		return "manual";
 	}
@@ -174,7 +180,7 @@ function routeWithCompanion(
 			start: input.startAt,
 			sessionId: input.sessionId,
 			videoCodec: input.probe?.videoCodec ?? stream.videoCodec,
-			allowHevcCopy: false,
+			allowHevcCopy: input.allowHevcInBrowser,
 			forceVideoTranscode: input.forceVideoTranscode,
 			multiAudio: (input.probe?.audioTracks.length ?? 0) > 1,
 		});
@@ -191,16 +197,7 @@ function routeWithCompanion(
 		}
 	}
 
-	const proxyReason = hasRequestHeaders(stream)
-		? "headers"
-		: input.forceProxy
-			? "cors-fallback"
-			: stream.notWebReady
-				? "not-web-ready"
-				: input.pageProtocol === "https:" && mediaUrl.startsWith("http://")
-					? "http-mixed"
-					: null;
-
+	const proxyReason = proxyReasonFor(input, stream, mediaUrl);
 	if (proxyReason) {
 		const src = buildCompanionProxyUrl(
 			input.companion,
@@ -326,7 +323,13 @@ export function diagnosePlaybackFailure(options: {
 	isPlainHttp: boolean;
 	pageProtocol: string;
 	videoCodec: string | null;
-}): "headers" | "mixed-content" | "audio-codec" | "not-web-ready" | "video-codec" | "cors-or-stream" {
+}):
+	| "headers"
+	| "mixed-content"
+	| "audio-codec"
+	| "not-web-ready"
+	| "video-codec"
+	| "cors-or-stream" {
 	if (options.hasRequestHeaders) {
 		return "headers";
 	}
@@ -343,4 +346,20 @@ export function diagnosePlaybackFailure(options: {
 		return "video-codec";
 	}
 	return "cors-or-stream";
+}
+
+function proxyReasonFor(
+	input: PlaybackRouteInput,
+	stream: RoutableStream,
+	mediaUrl: string,
+) {
+	return hasRequestHeaders(stream)
+		? "headers"
+		: input.forceProxy
+			? "cors-fallback"
+			: stream.notWebReady
+				? "not-web-ready"
+				: input.pageProtocol === "https:" && mediaUrl.startsWith("http://")
+					? "http-mixed"
+					: null;
 }
