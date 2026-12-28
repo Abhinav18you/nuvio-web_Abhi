@@ -1,5 +1,11 @@
 import type Hls from "hls.js";
 import { untrack } from "svelte";
+import {
+	companionSession,
+	releaseSession,
+	describeHlsError,
+	describeMediaError,
+} from "#lib/player/hls-playback.js";
 import { m } from "#lib/i18n/index.js";
 import { preferredTrackIndex } from "#lib/player/audio-language.js";
 import {
@@ -55,21 +61,66 @@ function attachNative(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 	let cancelled = false;
 	let cleanup: (() => void) | undefined;
+	const session = companionSession(src);
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	let failed = false;
+	const clear = () => clearTimeout(timer);
+	const fatal = (message: string) => {
+		if (cancelled || failed) return;
+		failed = true;
+		clear();
+		hooks.onFatal(message);
+	};
+	const arm = () => {
+		clear();
+		timer = setTimeout(() => {
+			if (el.readyState < HTMLMediaElement.HAVE_FUTURE_DATA && !el.ended) {
+				fatal("HLS · Playback stalled while waiting for media");
+			}
+		}, 45_000);
+	};
+	const nativeError = () => fatal(describeMediaError(el.error));
+	const native = () => {
+		el.addEventListener("error", nativeError);
+		cleanup = attachNative(el, src, hooks);
+	};
+	el.addEventListener("waiting", arm);
+	el.addEventListener("canplay", clear);
+	el.addEventListener("playing", clear);
+	arm();
 	import("hls.js")
 		.then(({ default: HlsClass }) => {
 			if (cancelled) {
 				return;
 			}
 			if (!HlsClass.isSupported()) {
-				cleanup = attachNative(el, src, hooks);
+				native();
 				return;
 			}
-			const instance = new HlsClass({ maxBufferLength: 30 });
-			instance.loadSource(src);
-			instance.attachMedia(el);
+			const isCompanionHls = Boolean(session);
+			const instance = new HlsClass({
+				maxBufferLength: 30,
+				...(isCompanionHls
+					? {
+							// An EVENT manifest is an on-demand movie growing from
+							// the requested position. Never jump to the encoder's live edge.
+							startPosition: 0,
+							lowLatencyMode: false,
+							backBufferLength: 45,
+							manifestLoadPolicy: {
+								default: {
+									maxTimeToFirstByteMs: 35_000,
+									maxLoadTimeMs: 40_000,
+									timeoutRetry: null,
+									errorRetry: null,
+								},
+							},
+						}
+					: {}),
+			});
 			instance.on(HlsClass.Events.ERROR, (_event, data) => {
 				if (data.fatal) {
-					hooks.onFatal(m.player_error_stream());
+					fatal(describeHlsError(data));
 				}
 			});
 			const syncAudio = () =>
@@ -81,12 +132,16 @@ function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 							track.lang ||
 							m.player_audio_track_fallback({ number: index + 1 }),
 						language: track.lang ?? "",
+						default: track.default,
+						source: "hls" as const,
 					})),
 					instance.audioTrack,
 				);
 			instance.on(HlsClass.Events.AUDIO_TRACKS_UPDATED, syncAudio);
 			instance.on(HlsClass.Events.AUDIO_TRACK_SWITCHED, syncAudio);
 			hooks.onHls(instance);
+			instance.loadSource(src);
+			instance.attachMedia(el);
 			cleanup = () => {
 				instance.destroy();
 				hooks.onHls(null);
@@ -95,12 +150,18 @@ function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 		.catch(() => {
 			// The chunk failed to load (offline, a new deploy): let the browser try.
 			if (!cancelled) {
-				cleanup = attachNative(el, src, hooks);
+				native();
 			}
 		});
 	return () => {
 		cancelled = true;
+		clear();
+		el.removeEventListener("waiting", arm);
+		el.removeEventListener("playing", clear);
+		el.removeEventListener("canplay", clear);
+		el.removeEventListener("error", nativeError);
 		cleanup?.();
+		if (session) releaseSession(session);
 	};
 }
 
@@ -179,7 +240,13 @@ function createSourceFix(
 		request(reason: TransmuxReason): Promise<boolean> {
 			const el = deps.video();
 			const src = deps.src();
-			if (!(el && src) || src.toLowerCase().includes(".m3u8") || active()) {
+			const lower = src.toLowerCase();
+			if (
+				!(el && src) ||
+				lower.includes(".m3u8") ||
+				lower.includes("/remux?") ||
+				active()
+			) {
 				return Promise.resolve(false);
 			}
 			if (probing?.src === src) {

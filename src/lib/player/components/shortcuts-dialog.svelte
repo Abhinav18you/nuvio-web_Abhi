@@ -16,6 +16,7 @@
 		{ keys: ["<", ">"], label: m.player_shortcut_speed() },
 		{ keys: ["F"], label: m.player_fullscreen() },
 		{ keys: ["P"], label: m.player_pip() },
+		{ keys: ["A"], label: m.player_shortcut_audio() },
 		{ keys: ["C"], label: m.player_shortcut_subtitles() },
 		{ keys: ["G", "H"], label: m.player_shortcut_subtitle_delay() },
 		{ keys: ["I"], label: m.player_shortcut_info() },

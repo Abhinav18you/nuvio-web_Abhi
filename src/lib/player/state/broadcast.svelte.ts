@@ -13,6 +13,7 @@ const TAB_ID = Math.random().toString(36).slice(2);
 export function createPlayerBroadcastSync(deps: {
 	video: () => HTMLVideoElement | null;
 	paused: () => boolean;
+	independent?: () => boolean;
 }): void {
 	if (typeof BroadcastChannel === "undefined") {
 		return;
@@ -20,13 +21,17 @@ export function createPlayerBroadcastSync(deps: {
 	const channel = new BroadcastChannel(CHANNEL_NAME);
 
 	channel.onmessage = (event) => {
-		if (event.data?.type === "playing" && event.data.tabId !== TAB_ID) {
+		if (
+			!deps.independent?.() &&
+			event.data?.type === "playing" &&
+			event.data.tabId !== TAB_ID
+		) {
 			deps.video()?.pause();
 		}
 	};
 
 	$effect(() => {
-		if (!deps.paused()) {
+		if (!deps.independent?.() && !deps.paused()) {
 			channel.postMessage({ type: "playing", tabId: TAB_ID });
 		}
 	});

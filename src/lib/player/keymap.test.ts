@@ -12,6 +12,7 @@ function actions() {
 		adjustVolume: vi.fn(),
 		toggleFullscreen: vi.fn(),
 		toggleMute: vi.fn(),
+		cycleAudio: vi.fn(),
 		cycleCaption: vi.fn(),
 		nudgeSubtitles: vi.fn(),
 		toggleInfo: vi.fn(),
@@ -78,6 +79,7 @@ describe("handlePlayerKey", () => {
 		for (const [k, fn] of [
 			["f", a.toggleFullscreen],
 			["m", a.toggleMute],
+			["a", a.cycleAudio],
 			["c", a.cycleCaption],
 			["i", a.toggleInfo],
 			["n", a.next],

@@ -45,6 +45,7 @@
 	const languages: Array<{ value: string; label: string }> = (
 		[
 			["eng", "en"],
+			["hin", "hi"],
 			["spa", "es"],
 			["fre", "fr"],
 			["ger", "de"],
@@ -56,6 +57,18 @@
 			["kor", "ko"],
 			["chi", "zh"],
 			["ara", "ar"],
+			["tam", "ta"],
+			["tel", "te"],
+			["ben", "bn"],
+			["mar", "mr"],
+			["mal", "ml"],
+			["pan", "pa"],
+			["urd", "ur"],
+			["tur", "tr"],
+			["pol", "pl"],
+			["ind", "id"],
+			["tha", "th"],
+			["vie", "vi"],
 		] as const
 	).map(([value, iso]) => ({
 		value,

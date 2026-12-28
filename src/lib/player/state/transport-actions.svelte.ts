@@ -62,9 +62,20 @@ export function createPlayerTransportActions(deps: {
 		}
 		if (document.fullscreenElement) {
 			await document.exitFullscreen();
-		} else {
-			await target.requestFullscreen();
+			return;
 		}
+		if (typeof target.requestFullscreen === "function") {
+			try {
+				await target.requestFullscreen();
+				return;
+			} catch {
+				// Fall through to WebKit native video fullscreen (iPadOS Safari/Brave/Chrome).
+			}
+		}
+		const webkitVideo = deps.video() as
+			| (HTMLVideoElement & { webkitEnterFullscreen?: () => void })
+			| null;
+		webkitVideo?.webkitEnterFullscreen?.();
 	}
 
 	async function togglePip() {

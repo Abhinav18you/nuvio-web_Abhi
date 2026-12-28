@@ -1,5 +1,9 @@
 import { getAddonClient, titleMeta } from "#lib/addons/server.js";
 import { pullMediaSegments } from "#lib/player/segments-data.js";
+import { pullPluginStreams } from "#lib/plugins/server.js";
+import { PLUGIN_STORE } from "#lib/plugins/tokens.js";
+import { pinnedFetch } from "#lib/server/safe-fetch.js";
+import { LOGGER } from "#lib/services/index.js";
 import { profileData } from "#lib/userdata/server.js";
 import { parseVideoId } from "#lib/watch/playback-context.js";
 import {
@@ -8,6 +12,7 @@ import {
 	pullStreams,
 	pullSubtitles,
 	pullUpcoming,
+	shapeStream,
 } from "#lib/watch/watch-data.js";
 import type { PageServerLoad } from "./$types";
 
@@ -40,7 +45,26 @@ export const load: PageServerLoad = ({
 		// it from this browser's storage: no fan-out to the addons for it.
 		streams: url.searchParams.has("stream")
 			? null
-			: client.then((addons) => pullStreams(addons, video)).catch(() => null),
+			: Promise.all([
+					client.then((addons) => pullStreams(addons, video)).catch(() => []),
+					locals.session?.accountKey && locals.profileId != null
+						? pullPluginStreams({
+								store: locals.services.get(PLUGIN_STORE),
+								userId: locals.session.accountKey,
+								profileId: locals.profileId,
+								video,
+								fetchImpl: pinnedFetch,
+								logger: locals.services.get(LOGGER),
+							})
+								.then((res) => res.streams)
+								.catch(() => [])
+						: Promise.resolve([]),
+				]).then(([addonStreams, pluginStreams]) => [
+					...addonStreams,
+					...pluginStreams.map((stream, index) =>
+						shapeStream(stream, addonStreams.length + index),
+					),
+				]),
 		subtitles: client
 			.then((addons) =>
 				pullSubtitles(addons, {

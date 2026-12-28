@@ -20,8 +20,16 @@ export interface AudioTrackOption {
 	label: string;
 	/** As the source spells it (`fr`, `fre`, …), or empty when it doesn't say. */
 	language: string;
+	/** Optional codec name (e.g. `ac3`, `aac`, `dts`) for richer labels. */
+	codec?: string;
+	/** Optional channel count (e.g. `2`, `6`, `8`). */
+	channels?: number;
+	/** Whether the container marks this as the default track. */
+	default?: boolean;
 	/** The file flags it as the original language (Matroska only). */
 	original?: boolean;
+	/** Where this track was discovered. */
+	source?: "native" | "hls" | "transmux" | "companion";
 }
 
 export function nativeAudioSnapshot(list: NativeAudioTrackList): {
@@ -39,6 +47,7 @@ export function nativeAudioSnapshot(list: NativeAudioTrackList): {
 				track.language ||
 				m.player_audio_track_fallback({ number: index + 1 }),
 			language: track.language,
+			source: "native",
 		});
 		if (track.enabled) {
 			active = index;

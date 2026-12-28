@@ -102,6 +102,86 @@ export function preferredTrackIndex(
 // A label that is only a language tag : `fr`, `fre`, `pt-BR`, `en_US`.
 const BARE_CODE = /^[a-z]{2,3}(?:[-_][a-z0-9]{2,8})*$/i;
 
+/** Pretty codec label for audio track badges (e.g., `ac3` -> `AC-3`). */
+function formatCodecTag(codec: string | undefined): string {
+	const raw = codec?.trim().toLowerCase() ?? "";
+	if (!raw) {
+		return "";
+	}
+	const known: Record<string, string> = {
+		ac3: "AC-3",
+		"ac-3": "AC-3",
+		eac3: "E-AC-3",
+		"ec-3": "E-AC-3",
+		aac: "AAC",
+		opus: "Opus",
+		mp3: "MP3",
+		flac: "FLAC",
+		dts: "DTS",
+		"dts-hd": "DTS-HD",
+		truehd: "TrueHD",
+		pcm: "PCM",
+	};
+	return known[raw] ?? raw.toUpperCase();
+}
+
+function formatChannelTag(channels: number | undefined): string {
+	if (!channels || channels <= 0) {
+		return "";
+	}
+	if (channels === 1) {
+		return "Mono";
+	}
+	if (channels === 2) {
+		return "Stereo";
+	}
+	if (channels === 6) {
+		return "5.1";
+	}
+	if (channels === 8) {
+		return "7.1";
+	}
+	return `${channels}ch`;
+}
+
+/**
+ * Formats an audio track label cleanly with language, custom title (if distinct),
+ * codec, and channel layout (e.g. `Hindi (AC-3 5.1)`, `English (AAC Stereo)`).
+ */
+export function formatAudioTrackLabel(
+	track: {
+		label?: string;
+		language?: string;
+		codec?: string;
+		channels?: number;
+	},
+	locale: string,
+	fallback: string,
+): string {
+	const langName = track.language
+		? audioTrackName(track.language, locale)
+		: "";
+	const rawLabel = track.label?.trim() ?? "";
+	const labelName = rawLabel ? audioTrackName(rawLabel, locale) : "";
+	const base =
+		labelName && labelName.toLowerCase() !== "und"
+			? langName &&
+				!labelName.toLowerCase().includes(langName.toLowerCase()) &&
+				rawLabel.toLowerCase() !== track.language?.trim().toLowerCase()
+				? `${langName} — ${labelName}`
+				: labelName
+			: langName && langName.toLowerCase() !== "und"
+				? langName
+				: fallback;
+	const detail = [formatCodecTag(track.codec), formatChannelTag(track.channels)]
+		.filter(Boolean)
+		.join(" ");
+	if (detail && !base.toUpperCase().includes(detail.split(" ")[0])) {
+		return `${base} (${detail})`;
+	}
+	return base;
+}
+
 /**
  * An audio track's label as a viewer reads it : a bare language code becomes
  * that language's name in `locale` (`fr` → `Français` under `fr`, `English`

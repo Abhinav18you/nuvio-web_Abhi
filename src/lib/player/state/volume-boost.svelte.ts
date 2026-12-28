@@ -115,7 +115,7 @@ async function attach(
 	video: HTMLVideoElement,
 	src: string,
 ): Promise<BoostGraph | null> {
-	if (boostSilences(video.currentSrc, navigator.vendor)) {
+	if (boostSilences(video.currentSrc, navigator.vendor, navigator.userAgent)) {
 		return null;
 	}
 	const context = new AudioContext();

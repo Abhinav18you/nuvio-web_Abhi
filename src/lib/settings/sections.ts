@@ -4,6 +4,8 @@ import PlayIcon from "@lucide/svelte/icons/play";
 import PlugIcon from "@lucide/svelte/icons/plug";
 import PuzzleIcon from "@lucide/svelte/icons/puzzle";
 import RefreshCwIcon from "@lucide/svelte/icons/refresh-cw";
+import ServerIcon from "@lucide/svelte/icons/server";
+import SparklesIcon from "@lucide/svelte/icons/sparkles";
 import type { Component } from "svelte";
 import { m } from "#lib/i18n/index.js";
 import { resolve } from "$app/paths";
@@ -91,6 +93,32 @@ export const SETTINGS_SECTIONS: readonly SettingsSection[] = [
 			return m.settings_section_addons_description();
 		},
 		icon: PuzzleIcon,
+	},
+	{
+		value: "plugins",
+		get href() {
+			return resolve("settings/plugins");
+		},
+		get label() {
+			return m.settings_section_plugins();
+		},
+		get description() {
+			return m.settings_section_plugins_description();
+		},
+		icon: SparklesIcon,
+	},
+	{
+		value: "server",
+		get href() {
+			return resolve("settings/server");
+		},
+		get label() {
+			return m.settings_section_server();
+		},
+		get description() {
+			return m.settings_section_server_description();
+		},
+		icon: ServerIcon,
 	},
 	{
 		value: "integrations",

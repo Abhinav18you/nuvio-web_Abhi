@@ -41,3 +41,6 @@ screens/
 !/.vale/styles/config/
 .playwright-mcp/
 .hutch
+
+# Generated translation cache
+/project.inlang/cache/

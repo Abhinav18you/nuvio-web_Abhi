@@ -9,6 +9,7 @@ export interface PlayerKeyActions {
 	adjustVolume: (delta: number) => void;
 	toggleFullscreen: () => void;
 	toggleMute: () => void;
+	cycleAudio: () => void;
 	cycleCaption: () => void;
 	nudgeSubtitles: (delta: number) => void;
 	toggleInfo: () => void;
@@ -79,6 +80,9 @@ export function handlePlayerKey(
 			return true;
 		case "m":
 			actions.toggleMute();
+			return true;
+		case "a":
+			actions.cycleAudio();
 			return true;
 		case "c":
 			actions.cycleCaption();

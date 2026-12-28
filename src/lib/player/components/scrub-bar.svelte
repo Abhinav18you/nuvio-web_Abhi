@@ -10,22 +10,33 @@
 		progressRatio,
 		chapters,
 		onScrub,
+		displayTime = undefined,
+		displayDuration = undefined,
 	}: {
 		transport: PlayerTransportState;
 		bufferedRatio: number;
 		progressRatio: number;
 		chapters: Chapter[];
 		onScrub: (value: number) => void;
+		displayTime?: number;
+		displayDuration?: number;
 	} = $props();
+
+	const totalDuration = $derived(
+		displayDuration !== undefined && displayDuration > 0
+			? displayDuration
+			: transport.duration,
+	);
+	const current = $derived(
+		displayTime !== undefined ? displayTime : transport.currentTime,
+	);
 
 	// Hover-scrub preview.
 	let scrubTrack = $state<HTMLDivElement | null>(null);
 	let hoverRatio = $state<number | null>(null);
 
 	const hovered = $derived(
-		hoverRatio === null
-			? null
-			: chapterAt(chapters, hoverRatio * transport.duration),
+		hoverRatio === null ? null : chapterAt(chapters, hoverRatio * totalDuration),
 	);
 
 	function handleScrub(event: Event) {
@@ -71,7 +82,7 @@
         <span class="max-w-48 truncate font-semibold">{hovered.title}</span>
       {/if}
       <span class={hovered?.title ? "text-white/60" : undefined}
-        >{formatTime(hoverRatio * transport.duration)}</span
+        >{formatTime(hoverRatio * totalDuration)}</span
       >
     </div>
   {/if}
@@ -81,10 +92,10 @@
   ></div>
   <!-- Chapter boundaries : a gap cut into the track. -->
   {#each chapters as chapter (chapter.start)}
-    {#if chapter.start > 0 && chapter.start < transport.duration}
+    {#if chapter.start > 0 && chapter.start < totalDuration}
       <div
         class="pointer-events-none absolute h-3 w-0.5 -translate-x-1/2 rounded-full bg-black/70"
-        style={`left: ${(chapter.start / transport.duration) * 100}%`}
+        style={`left: ${(chapter.start / totalDuration) * 100}%`}
       ></div>
     {/if}
   {/each}
@@ -95,9 +106,9 @@
   <input
     type="range"
     min="0"
-    max={transport.duration || 0}
+    max={totalDuration || 0}
     step="0.1"
-    value={transport.currentTime}
+    value={current}
     aria-label={m.player_seek()}
     oninput={handleScrub}
     class="relative h-5 w-full cursor-pointer appearance-none bg-transparent focus-visible:outline-none [&::-moz-range-thumb]:size-4 [&::-moz-range-thumb]:appearance-none [&::-moz-range-thumb]:rounded-full [&::-moz-range-thumb]:border-0 [&::-moz-range-thumb]:bg-transparent [&::-webkit-slider-thumb]:size-4 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-transparent"

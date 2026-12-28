@@ -29,9 +29,16 @@ export function needsCorsReload(
 
 /**
  * Whether Web Audio would hear silence from this source. WebKit (Safari, the
- * desktop app's web view) plays an MSE (`blob:`) source, so hls.js and the
- * in-browser fix, but its `MediaElementAudioSourceNode` outputs nothing.
+ * desktop app's web view, and all iPadOS/iOS browsers — Brave/Chrome/Safari)
+ * plays an MSE (`blob:`) source, so hls.js and the in-browser fix, but its
+ * `MediaElementAudioSourceNode` outputs nothing.
  */
-export function boostSilences(currentSrc: string, vendor: string): boolean {
-	return vendor.startsWith("Apple") && currentSrc.startsWith("blob:");
+export function boostSilences(
+	currentSrc: string,
+	vendor: string,
+	userAgent = "",
+): boolean {
+	const isAppleWebKit =
+		vendor.startsWith("Apple") || /iPad|iPhone|iPod/i.test(userAgent);
+	return isAppleWebKit && currentSrc.startsWith("blob:");
 }

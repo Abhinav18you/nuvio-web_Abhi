@@ -18,7 +18,7 @@
 	import type { Snippet } from "svelte";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import { getLocale, m } from "#lib/i18n/index.js";
-	import { audioTrackName } from "#lib/player/audio-language.js";
+	import { formatAudioTrackLabel } from "#lib/player/audio-language.js";
 	import { BOOST_LEVELS } from "#lib/player/boost.js";
 	import { PLAYBACK_RATES } from "#lib/player/rates.js";
 	import type { PlayerMenu } from "#lib/player/state/panel-toggles.svelte.js";
@@ -51,7 +51,13 @@
 			"togglePlay" | "toggleFullscreen" | "togglePip"
 		>;
 		media: {
-			audioTracks: Array<{ id: number; label: string }>;
+			audioTracks: Array<{
+				id: number;
+				label: string;
+				language?: string;
+				codec?: string;
+				channels?: number;
+			}>;
 			activeAudioTrack: number;
 			selectAudioTrack: (id: number) => void;
 		};
@@ -203,7 +209,11 @@
         label={m.player_audio()}
         options={media.audioTracks.map((track) => ({
           value: String(track.id),
-          label: audioTrackName(track.label, getLocale()),
+          label: formatAudioTrackLabel(
+            track,
+            getLocale(),
+            m.player_audio_track_fallback({ number: track.id + 1 }),
+          ),
         }))}
         value={String(media.activeAudioTrack)}
         onSelect={(value) => media.selectAudioTrack(Number(value))}

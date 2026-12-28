@@ -318,7 +318,11 @@ export class TransmuxSession {
 				m.player_audio_track_fallback({ number: index + 1 }),
 			),
 			language: plan.track.languageCode,
+			codec: plan.track.codec ?? undefined,
+			channels: plan.track.numberOfChannels,
+			default: plan.track.disposition.default,
 			original: plan.track.disposition.original,
+			source: "transmux" as const,
 		}));
 	}
 
@@ -378,11 +382,13 @@ export class TransmuxSession {
 	}
 
 	selectAudioTrack(id: number) {
-		if (!this.#attached || id === this.#active || !this.#opened.audio[id]) {
+		if (id === this.#active || !this.#opened.audio[id]) {
 			return;
 		}
 		this.#active = id;
-		void this.#restart(this.#attached.el.currentTime);
+		if (this.#attached) {
+			void this.#restart(this.#attached.el.currentTime);
+		}
 	}
 
 	dispose() {

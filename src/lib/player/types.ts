@@ -1,5 +1,6 @@
 import type { SubtitleSize } from "#lib/settings/ui-settings.js";
 import type { PlayerInfo } from "./info.ts";
+import type { AudioTrackOption } from "./media.ts";
 
 export interface SubtitleTrack {
 	id?: string;
@@ -94,7 +95,7 @@ export interface VideoPlayerProps {
 	 * The source can't play here (container or codec refused), with the
 	 * position reached: the page can hand it to something that can.
 	 */
-	onUnplayable?: (position: number) => void;
+	onUnplayable?: (position: number, message: string) => void;
 	/** Fired once when playback first reaches `outroStart`. */
 	onOutro?: () => void;
 	onBack?: () => void;
@@ -104,4 +105,20 @@ export interface VideoPlayerProps {
 	onEpisodes?: () => void;
 	/** Series only: jump to the next episode. */
 	onNext?: () => void;
+	/** Authoritative audio tracks discovered by the optional companion `/probe`. */
+	externalAudioTracks?: AudioTrackOption[];
+	/** Active audio track index when streaming via companion `/remux`. */
+	externalAudioIndex?: number | null;
+	/** Called when the user switches audio track and the companion should remux. */
+	onSelectExternalAudio?: (index: number, currentTime: number) => void;
+	/** Start offset in seconds for companion `/remux` streams. */
+	timeOffset?: number;
+	/** Authoritative duration in seconds from companion `/probe`. */
+	knownDuration?: number | null;
+	/** Called when seeking outside the buffered companion HLS window. */
+	onRequestSeek?: (targetTime: number, audioIndex: number) => void;
+	/** Actionable escalation hint explaining why browser-only playback struggled. */
+	escalationReason?: string | null;
+	/** Optional action to retry via companion `/proxy` when connected. */
+	onTryProxy?: () => void;
 }

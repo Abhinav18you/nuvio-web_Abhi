@@ -67,10 +67,12 @@
 		};
 		window.addEventListener("online", onOnline);
 		window.addEventListener("offline", onOffline);
-		// Re-probe every 60s so the banner clears itself once the API recovers.
+		// Re-probe every 2 minutes while the tab is visible so mobile radios stay idle.
 		const timer = setInterval(() => {
-			void healthQuery.refresh();
-		}, 60_000);
+			if (!document.hidden) {
+				void healthQuery.refresh();
+			}
+		}, 120_000);
 		return () => {
 			window.removeEventListener("online", onOnline);
 			window.removeEventListener("offline", onOffline);

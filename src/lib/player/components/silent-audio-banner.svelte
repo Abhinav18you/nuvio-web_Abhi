@@ -1,8 +1,10 @@
 <script lang="ts">
+	import ServerIcon from "@lucide/svelte/icons/server";
 	import VolumeXIcon from "@lucide/svelte/icons/volume-x";
 	import XIcon from "@lucide/svelte/icons/x";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import { m } from "#lib/i18n/index.js";
+	import { resolve } from "$app/paths";
 
 	let {
 		noTrack,
@@ -31,7 +33,13 @@
       </p>
     </div>
   </div>
-  <div class="flex shrink-0 items-center gap-1.5">
+  <div class="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+    {#if !noTrack}
+      <Button size="xs" variant="secondary" href={resolve("settings/server")}>
+        <ServerIcon data-icon="inline-start" class="size-3.5" />
+        {m.settings_section_server()}
+      </Button>
+    {/if}
     {#if onSources}
       <Button size="xs" onclick={onSources}>{m.player_other_sources()}</Button>
     {/if}

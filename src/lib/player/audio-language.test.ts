@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	audioLanguageTargets,
 	audioTrackName,
+	formatAudioTrackLabel,
 	languageKey,
 	preferredTrackIndex,
 } from "./audio-language.ts";
@@ -95,5 +96,45 @@ describe("audioTrackName", () => {
 		]) {
 			expect(audioTrackName(label, "en")).toBe(label);
 		}
+	});
+});
+
+describe("formatAudioTrackLabel", () => {
+	it("formats language with codec and channel count cleanly", () => {
+		expect(
+			formatAudioTrackLabel(
+				{ language: "hin", codec: "ac3", channels: 6 },
+				"en",
+				"Track 1",
+			),
+		).toBe("Hindi (AC-3 5.1)");
+		expect(
+			formatAudioTrackLabel(
+				{ language: "eng", codec: "aac", channels: 2 },
+				"en",
+				"Track 2",
+			),
+		).toBe("English (AAC Stereo)");
+	});
+
+	it("keeps distinct custom titles alongside language and codec", () => {
+		expect(
+			formatAudioTrackLabel(
+				{
+					language: "hin",
+					label: "Director Commentary",
+					codec: "eac3",
+					channels: 6,
+				},
+				"en",
+				"Track 1",
+			),
+		).toBe("Hindi — Director Commentary (E-AC-3 5.1)");
+	});
+
+	it("falls back when language and label are missing", () => {
+		expect(formatAudioTrackLabel({ language: "und" }, "en", "Track 3")).toBe(
+			"Track 3",
+		);
 	});
 });

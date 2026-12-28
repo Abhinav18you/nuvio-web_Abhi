@@ -4,10 +4,17 @@
 	import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
 	import PlayIcon from "@lucide/svelte/icons/play";
 	import RotateCcwIcon from "@lucide/svelte/icons/rotate-ccw";
+	import ServerIcon from "@lucide/svelte/icons/server";
 	import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
 	import { untrack } from "svelte";
 	import { toast } from "svelte-sonner";
 	import { similarTitles } from "#lib/addons/addons.remote.js";
+	import {
+		buildCompanionSubtitleUrl,
+		probeWithCompanion,
+	} from "#lib/companion/client.js";
+	import { companion } from "#lib/companion/config.svelte.js";
+	import type { CompanionProbe } from "#lib/companion/types.js";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import { streamed } from "#lib/core/stream.svelte.js";
 	import { pageTitle } from "#lib/core/title.svelte.js";
@@ -15,6 +22,10 @@
 	import { downloads, playbackUrl } from "#lib/downloads/manager.svelte.js";
 	import { playbackSubtitles } from "#lib/downloads/subtitles.js";
 	import { m } from "#lib/i18n/index.js";
+	import {
+		languageKey,
+		preferredTrackIndex,
+	} from "#lib/player/audio-language.js";
 	import { browserCanPlayCodec } from "#lib/player/codec-support.js";
 	import PlayerEndPanel from "#lib/player/components/end-panel.svelte";
 	import PlayerEpisodesPanel from "#lib/player/components/episodes-panel.svelte";
@@ -26,6 +37,12 @@
 		externalPlayerHandoff,
 		prefersExternal,
 	} from "#lib/player/external-player.js";
+	import { playbackSessionId } from "#lib/player/hls-playback.js";
+	import type { AudioTrackOption } from "#lib/player/media.js";
+	import {
+		diagnosePlaybackFailure,
+		resolvePlaybackRoute,
+	} from "#lib/player/playback-router.js";
 	import { createMpvFallback } from "#lib/player/state/mpv-fallback.svelte.js";
 	import { saveUiSettings } from "#lib/settings/settings.remote.js";
 	import { theme } from "#lib/settings/theme.svelte.js";
@@ -258,12 +275,13 @@
 				? riskyVideoCodec(autoStream)
 				: null,
 	);
-	const codecBlocked = $derived(
-		browserCanPlayCodec(videoCodec) === "unsupported",
+	const codecVerdict = $derived(browserCanPlayCodec(videoCodec));
+	const allowHevcInBrowser = $derived(
+		browserCanPlayCodec("HEVC") === "supported",
 	);
 
 	// Settings send streams to an external app : the not-playable screen then
-	// offers the handoff instead of mounting <video>.
+	// offers the handoff, plus "Try playing anyway in browser".
 	const preferExternal = $derived(
 		browser &&
 			prefersExternal(theme.current.externalPlayer, navigator.userAgent),
@@ -273,12 +291,235 @@
 	);
 	// Held back while the source downloads on debrid.
 	const streamUrl = $derived(debrid.waiting ? null : (active?.url ?? null));
-	const playableSrc = $derived(
-		offlineSrc ??
-			(active && !active.notWebReady && !codecBlocked && !preferExternal
-				? streamUrl
-				: null),
+
+	// Browser-first overrides and companion remux session state.
+	let forceBrowserTry = $state(false);
+	let forceProxy = $state(false);
+	let remuxRequested = $state(false);
+	let forceVideoTranscode = $state(false);
+	let remuxAudioIndex = $state<number>(0);
+	let remuxStartOffset = $state<number>(0);
+	let remuxSessionId = $state<string>(
+		playbackSessionId(),
 	);
+	let companionProbe = $state<CompanionProbe | null>(null);
+	let probePreferenceApplied = false;
+	let probedUrl = $state<string | null>(null);
+	$effect(() => {
+		void streamUrl;
+		remuxSessionId = playbackSessionId();
+		remuxStartOffset = untrack(() => startTime);
+		remuxAudioIndex = 0;
+		remuxRequested = false;
+		forceVideoTranscode = false;
+		companionProbe = null;
+		probePreferenceApplied = false;
+		probedUrl = null;
+	});
+
+	// Probe the active stream when companion mode is connected so multi-audio
+	// (Hindi/English/AC-3/DTS/TrueHD) and embedded subtitles populate cleanly.
+	$effect(() => {
+		const targetUrl = streamUrl;
+		const activeHeaders = active?.requestHeaders;
+		const isOnline = companion.connected;
+		const config = companion.config;
+		if (!(browser && isOnline && targetUrl && /^https?:\/\//i.test(targetUrl))) {
+			companionProbe = null;
+			probePreferenceApplied = false;
+			return;
+		}
+		if (offlineSrc || targetUrl.toLowerCase().includes(".m3u8")) {
+			companionProbe = null;
+			return;
+		}
+		let cancelled = false;
+		void probeWithCompanion(config, targetUrl, activeHeaders).then((result) => {
+			if (cancelled) return;
+			probedUrl = targetUrl;
+			if (!result) {
+				return;
+			}
+			companionProbe = result;
+			if (!probePreferenceApplied && result.audioTracks.length > 0) {
+				probePreferenceApplied = true;
+				const preferredIdx = preferredTrackIndex(
+					result.audioTracks,
+					picked.audio,
+				);
+				if (preferredIdx !== -1) {
+					remuxAudioIndex = result.audioTracks[preferredIdx].index;
+				}
+			}
+		});
+		return () => {
+			cancelled = true;
+		};
+	});
+
+	const route = $derived(
+		resolvePlaybackRoute({
+			stream:
+				active && streamUrl
+					? {
+							url: streamUrl,
+							externalUrl: active.externalUrl ?? null,
+							notWebReady: Boolean(active.notWebReady),
+							infoHash: active.infoHash ?? null,
+							requestHeaders: active.requestHeaders,
+							videoCodec,
+						}
+					: active
+						? {
+								url: null,
+								externalUrl: active.externalUrl ?? null,
+								notWebReady: Boolean(active.notWebReady),
+								infoHash: active.infoHash ?? null,
+								requestHeaders: active.requestHeaders,
+								videoCodec,
+							}
+						: null,
+			offlineSrc,
+			preferExternal,
+			codecVerdict,
+			pageProtocol: browser ? window.location.protocol : "https:",
+			companion: companion.config,
+			companionOnline: companion.connected,
+			forceBrowserTry,
+			forceProxy,
+			remuxRequested,
+			forceVideoTranscode,
+			audioIndex: remuxAudioIndex,
+			startAt: remuxStartOffset,
+			sessionId: remuxSessionId,
+			probe: companionProbe,
+			allowHevcInBrowser,
+		}),
+	);
+
+	const codecBlocked = $derived(
+		route.mode === "blocked" && route.reason === "codec",
+	);
+	// Wait for track metadata before starting FFmpeg. Starting a provisional
+	// remux would open the same upstream twice and race the real manifest.
+	const waitingForProbe = $derived(route.mode === "companion-remux" && streamUrl &&
+		!streamUrl.toLowerCase().includes(".m3u8") && probedUrl !== streamUrl);
+	const playableSrc = $derived(route.mode === "direct" || route.mode === "companion-proxy" || route.mode === "companion-remux" ? route.src : null);
+
+	const companionAudioTracks = $derived<AudioTrackOption[]>(
+		companion.connected && companionProbe
+			? companionProbe.audioTracks.map((track) => ({
+					id: track.index,
+					label: track.title || track.language || m.player_audio_track_fallback({ number: track.index + 1 }),
+					language: track.language,
+					codec: track.codec,
+					channels: track.channels,
+					default: track.default,
+					original: track.original,
+					source: "companion" as const,
+				}))
+			: [],
+	);
+
+	const companionSubtitles = $derived(
+		companion.connected && companionProbe && streamUrl
+			? companionProbe.subtitleTracks
+					.filter((track) => track.textBased)
+					.map((track) => ({
+						id: `companion:${track.index}`,
+						lang: track.language || "und",
+						url:
+							buildCompanionSubtitleUrl(
+								companion.config,
+								streamUrl,
+								track.index,
+								active?.requestHeaders,
+							) ?? "",
+						addonName: track.title || m.player_subtitle_embedded(),
+					}))
+					.filter((entry) => entry.url !== "")
+			: [],
+	);
+
+	function selectCompanionAudio(index: number, currentTime: number) {
+		remuxAudioIndex = index;
+		remuxStartOffset = Math.max(0, currentTime);
+		remuxRequested = true;
+		remuxSessionId = playbackSessionId();
+	}
+
+	function seekCompanionStream(targetTime: number, audioIndex: number) {
+		if (audioIndex >= 0) remuxAudioIndex = audioIndex;
+		remuxStartOffset = Math.max(0, targetTime);
+		remuxRequested = true;
+		remuxSessionId = playbackSessionId();
+	}
+
+	function handleUnplayable(position: number, message: string) {
+		// When the companion server is online, automatically escalate from
+		// direct/proxy -> HLS remux (copy H.264 / transcode others) -> forced
+		// H.264/AAC transcode (only if the previous HLS attempt copied H.264).
+		if (companion.connected && streamUrl && !offlineSrc) {
+			if (route.mode !== "companion-remux") {
+				remuxStartOffset = Math.max(0, position);
+				remuxRequested = true;
+				remuxSessionId = playbackSessionId();
+				return;
+			}
+			const activeVideoCodec = (
+				companionProbe?.videoCodec ?? videoCodec
+			)?.toLowerCase();
+			if (!forceVideoTranscode && activeVideoCodec === "h264" && !/networkError|HTTP |stalled/.test(message)) {
+				remuxStartOffset = Math.max(0, position);
+				forceVideoTranscode = true;
+				remuxSessionId = playbackSessionId();
+				return;
+			}
+		}
+		if (mpv.available) {
+			mpv.play(position);
+		}
+	}
+
+	function persistAudioLanguage(language: string) {
+		const normalized = languageKey(language);
+		if (!normalized) {
+			return;
+		}
+		if (languageKey(theme.current.audioLanguage) === normalized) {
+			return;
+		}
+		const next = { ...theme.current, audioLanguage: normalized };
+		theme.preview(next);
+		void saveUiSettings(next).catch(() => undefined);
+	}
+
+	const escalationReason = $derived.by(() => {
+		const diagnosis = diagnosePlaybackFailure({
+			hasRequestHeaders: Boolean(
+				active?.requestHeaders && Object.keys(active.requestHeaders).length > 0,
+			),
+			audioRisky,
+			notWebReady: Boolean(active?.notWebReady),
+			isPlainHttp: Boolean(active?.url?.startsWith("http://")),
+			pageProtocol: browser ? window.location.protocol : "https:",
+			videoCodec,
+		});
+		switch (diagnosis) {
+			case "headers":
+				return m.player_escalate_headers();
+			case "mixed-content":
+				return m.player_escalate_mixed();
+			case "audio-codec":
+				return m.player_escalate_audio();
+			case "not-web-ready":
+				return m.player_escalate_not_web_ready();
+			case "video-codec":
+				return m.player_escalate_video({ codec: videoCodec ?? "" });
+			default:
+				return m.player_escalate_cors();
+		}
+	});
 	// The stream fan-out rejected (addon host down, CORS, network) : a distinct
 	// state from "still loading" so the shell can offer a retry instead of
 	// spinning forever.
@@ -570,6 +811,8 @@
 		endOfShow = false;
 		trueEnd = false;
 		cancelUpNext();
+		remuxStartOffset = 0;
+		remuxSessionId = playbackSessionId();
 		replayNonce += 1;
 	}
 
@@ -582,6 +825,12 @@
 		namedStream = null;
 		progressed = false;
 		retried = false;
+		forceBrowserTry = false;
+		forceProxy = false;
+		remuxRequested = false;
+		forceVideoTranscode = false;
+		remuxAudioIndex = 0;
+		remuxStartOffset = untrack(() => startTime);
 		return cancelUpNext;
 	});
 
@@ -609,7 +858,10 @@
 		}),
 		blocked: () =>
 			Boolean(
-				active && (active.notWebReady || codecBlocked) && !preferExternal,
+				mpv.available &&
+					active &&
+					route.mode === "blocked" &&
+					route.reason !== "external-preferred",
 			),
 		ready: () => resumeKnown,
 		start: () => startTime,
@@ -621,7 +873,7 @@
 	// it. `playerLink` is null on desktop, where no player registers a URL
 	// scheme, so there the copy button is the handoff.
 	const externalLink = $derived(
-		active && (active.notWebReady || codecBlocked || preferExternal)
+		active && route.mode === "blocked"
 			? (active.url ?? active.externalUrl)
 			: null,
 	);
@@ -736,6 +988,8 @@
       genres={context.genres}
       label={m.player_loading_stream()}
     />
+  {:else if waitingForProbe}
+    <PlaybackLoading title={context.heading} label={m.player_loading_stream()} />
   {:else if playableSrc}
     {#if endOfShow}
       <PlayerEndPanel
@@ -761,9 +1015,10 @@
         logo={context.logo}
         title={context.heading}
         {subheading}
-        {startTime}
+        startTime={route.mode === "companion-remux" ? 0 : startTime}
         subtitles={[
           ...(offlineSrc && download ? playbackSubtitles(download) : []),
+          ...companionSubtitles,
           ...subtitles.current,
         ]}
         certification={context.certification}
@@ -780,6 +1035,9 @@
         initialSubtitleOffset={playbackSettings.subtitleOffset}
         onPlaybackSettings={(patch) => {
           picked.pick(patch);
+          if (patch.audioLanguage) {
+            persistAudioLanguage(patch.audioLanguage);
+          }
           playbackSettings = {
             boost: patch.boost ?? playbackSettings.boost,
             audio: patch.audioTrack ?? playbackSettings.audio,
@@ -787,6 +1045,33 @@
               patch.subtitleOffset ?? playbackSettings.subtitleOffset,
           };
         }}
+        externalAudioTracks={companionAudioTracks}
+        externalAudioIndex={remuxAudioIndex}
+        onSelectExternalAudio={
+          companion.connected ? selectCompanionAudio : undefined
+        }
+        timeOffset={route.mode === "companion-remux" ? route.startOffset : 0}
+        knownDuration={
+          route.mode === "companion-remux"
+            ? (companionProbe?.duration ?? null)
+            : null
+        }
+        onRequestSeek={
+          route.mode === "companion-remux" ? seekCompanionStream : undefined
+        }
+        {escalationReason}
+        onTryProxy={
+          companion.connected && streamUrl
+            ? () => {
+                if (route.mode !== "companion-remux") {
+                  remuxRequested = true;
+                } else {
+                  forceVideoTranscode = true;
+                }
+                remuxSessionId = playbackSessionId();
+              }
+            : undefined
+        }
         {audioRisky}
         videoRisky={videoCodec !== null}
         externalUrl={active?.url ?? active?.externalUrl ?? null}
@@ -796,7 +1081,9 @@
         minimized={endOfShow}
         onProgress={progressReporter()}
         onEnded={() => reachedEnd(true)}
-        onUnplayable={mpv.available ? mpv.play : undefined}
+        onUnplayable={
+          companion.connected || mpv.available ? handleUnplayable : undefined
+        }
         onOutro={() => reachedEnd(false)}
         onBack={goBack}
         onSources={openSources}
@@ -907,6 +1194,18 @@
         {/if}
       </p>
       <div class="flex flex-wrap items-center justify-center gap-2">
+        {#if route.mode === "blocked" && route.canTryAnyway && active?.url}
+          <Button onclick={() => (forceBrowserTry = true)}>
+            <PlayIcon data-icon="inline-start" class="fill-current" />
+            {m.player_try_anyway()}
+          </Button>
+        {/if}
+        {#if route.mode === "blocked" && route.companionHelps}
+          <Button variant="secondary" href={resolve("settings/server")}>
+            <ServerIcon data-icon="inline-start" />
+            {m.player_open_streaming_server()}
+          </Button>
+        {/if}
         {#if officialCta}
           <Button
             href={officialCta.url}

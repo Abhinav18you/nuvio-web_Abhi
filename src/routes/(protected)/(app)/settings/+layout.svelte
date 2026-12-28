@@ -56,6 +56,8 @@
 		playback: m.settings_playback_description,
 		sync: m.settings_sync_description,
 		addons: m.settings_addons_description,
+		plugins: m.settings_plugins_description,
+		server: m.settings_server_description,
 		integrations: m.settings_integrations_description,
 	};
 </script>

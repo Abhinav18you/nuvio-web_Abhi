@@ -1,0 +1,533 @@
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
+import type { ProcessRegistry } from "./process-registry.ts";
+import { formatFfmpegHeaders } from "./security.ts";
+import type {
+	AudioTrackInfo,
+	CompanionOs,
+	ProbeResponse,
+	RemuxRequestOptions,
+	SubtitleTrackInfo,
+} from "./types.ts";
+
+const BROWSER_SAFE_VIDEO_CODECS = new Set(["h264"]);
+const BROWSER_SAFE_AUDIO_CODECS = new Set(["aac", "mp3", "opus"]);
+const TEXT_SUBTITLE_CODECS = new Set([
+	"subrip",
+	"srt",
+	"ass",
+	"ssa",
+	"webvtt",
+	"mov_text",
+	"text",
+]);
+
+const PROBE_TIMEOUT_MS = 20_000;
+const PROBE_CACHE_TTL_MS = 5 * 60 * 1000;
+const PROBE_CACHE_MAX = 64;
+
+export function detectOs(platform: string = process.platform): CompanionOs {
+	if (platform === "darwin") {
+		return "macos";
+	}
+	if (platform === "win32") {
+		return "windows";
+	}
+	return "linux";
+}
+
+/** Resolves a binary path, checking common Homebrew locations on macOS. */
+export function resolveBinary(name: "ffmpeg" | "ffprobe"): string {
+	if (process.platform === "darwin") {
+		for (const candidate of [
+			`/opt/homebrew/bin/${name}`,
+			`/usr/local/bin/${name}`,
+		]) {
+			if (existsSync(candidate)) {
+				return candidate;
+			}
+		}
+	}
+	return name;
+}
+
+export function checkBinary(name: "ffmpeg" | "ffprobe"): boolean {
+	const bin = resolveBinary(name);
+	const result = spawnSync(bin, ["-version"], {
+		stdio: "ignore",
+		windowsHide: true,
+		timeout: 5000,
+	});
+	return result.status === 0;
+}
+
+interface FfprobeStream {
+	index?: number;
+	codec_type?: string;
+	codec_name?: string;
+	width?: number;
+	height?: number;
+	channels?: number;
+	channel_layout?: string;
+	disposition?: { default?: number; original?: number };
+	tags?: Record<string, string>;
+}
+
+interface FfprobeOutput {
+	streams?: FfprobeStream[];
+	format?: { duration?: string; format_name?: string };
+}
+
+function readTag(
+	tags: Record<string, string> | undefined,
+	keys: string[],
+): string {
+	if (!tags) {
+		return "";
+	}
+	for (const key of keys) {
+		const hit = tags[key] ?? tags[key.toUpperCase()] ?? tags[key.toLowerCase()];
+		if (hit?.trim()) {
+			return hit.trim();
+		}
+	}
+	return "";
+}
+
+/** Converts raw `ffprobe` JSON output into the companion's normalized probe shape. */
+export function parseProbeOutput(raw: FfprobeOutput): ProbeResponse {
+	const streams = raw.streams ?? [];
+	const video = streams.find((stream) => stream.codec_type === "video");
+	const audioTracks: AudioTrackInfo[] = [];
+	const subtitleTracks: SubtitleTrackInfo[] = [];
+
+	let audioIndex = 0;
+	let subtitleIndex = 0;
+	for (const stream of streams) {
+		const codec = (stream.codec_name ?? "").toLowerCase();
+		if (stream.codec_type === "audio") {
+			const channels = stream.channels ?? 0;
+			audioTracks.push({
+				index: audioIndex,
+				streamIndex: stream.index ?? audioIndex,
+				language: readTag(stream.tags, ["language"]),
+				title: readTag(stream.tags, ["title", "handler_name"]),
+				codec,
+				channels,
+				channelLayout: stream.channel_layout ?? "",
+				default: stream.disposition?.default === 1,
+				original: stream.disposition?.original === 1,
+				browserSafe:
+					BROWSER_SAFE_AUDIO_CODECS.has(codec) &&
+					(channels === 0 || channels <= 2),
+			});
+			audioIndex += 1;
+		} else if (stream.codec_type === "subtitle") {
+			subtitleTracks.push({
+				index: subtitleIndex,
+				streamIndex: stream.index ?? subtitleIndex,
+				language: readTag(stream.tags, ["language"]),
+				title: readTag(stream.tags, ["title", "handler_name"]),
+				codec,
+				default: stream.disposition?.default === 1,
+				textBased: TEXT_SUBTITLE_CODECS.has(codec),
+			});
+			subtitleIndex += 1;
+		}
+	}
+
+	const parsedDuration = Number(raw.format?.duration);
+	return {
+		ok: true,
+		videoCodec: video?.codec_name?.toLowerCase() ?? null,
+		videoWidth: typeof video?.width === "number" ? video.width : null,
+		videoHeight: typeof video?.height === "number" ? video.height : null,
+		duration:
+			Number.isFinite(parsedDuration) && parsedDuration > 0
+				? parsedDuration
+				: null,
+		formatName: raw.format?.format_name ?? null,
+		audioTracks,
+		subtitleTracks,
+	};
+}
+
+interface CacheEntry {
+	at: number;
+	value: ProbeResponse;
+}
+
+export class ProbeCache {
+	readonly #entries = new Map<string, CacheEntry>();
+
+	static keyFor(url: string, headers: Record<string, string>): string {
+		const sorted = Object.entries(headers).sort(([a], [b]) =>
+			a.localeCompare(b),
+		);
+		return JSON.stringify([url, sorted]);
+	}
+
+	get(url: string, headers: Record<string, string>): ProbeResponse | null {
+		const key = ProbeCache.keyFor(url, headers);
+		const hit = this.#entries.get(key);
+		if (!hit) {
+			return null;
+		}
+		if (Date.now() - hit.at > PROBE_CACHE_TTL_MS) {
+			this.#entries.delete(key);
+			return null;
+		}
+		return hit.value;
+	}
+
+	set(
+		url: string,
+		headers: Record<string, string>,
+		value: ProbeResponse,
+	): void {
+		if (this.#entries.size >= PROBE_CACHE_MAX) {
+			const oldest = this.#entries.keys().next().value;
+			if (oldest !== undefined) {
+				this.#entries.delete(oldest);
+			}
+		}
+		this.#entries.set(ProbeCache.keyFor(url, headers), {
+			at: Date.now(),
+			value,
+		});
+	}
+}
+
+export function runProbe(
+	url: string,
+	headers: Record<string, string>,
+	registry: ProcessRegistry,
+	cache: ProbeCache,
+): Promise<ProbeResponse> {
+	const cached = cache.get(url, headers);
+	if (cached) {
+		return Promise.resolve(cached);
+	}
+	const args: string[] = ["-v", "error", "-print_format", "json"];
+	const formattedHeaders = formatFfmpegHeaders(headers);
+	if (formattedHeaders) {
+		args.push("-headers", formattedHeaders);
+	}
+	args.push(
+		"-analyzeduration",
+		"5000000",
+		"-probesize",
+		"5000000",
+		"-show_format",
+		"-show_streams",
+		url,
+	);
+	return new Promise<ProbeResponse>((resolve, reject) => {
+		const proc = spawn(resolveBinary("ffprobe"), args, {
+			stdio: ["ignore", "pipe", "pipe"],
+			windowsHide: true,
+		});
+		const jobId = registry.register("ffprobe", proc, {
+			maxRuntimeMs: PROBE_TIMEOUT_MS + 5000,
+		});
+		const stdout: Buffer[] = [];
+		const stderr: Buffer[] = [];
+		const timer = setTimeout(() => {
+			registry.kill(jobId);
+			reject(new Error("ffprobe timed out"));
+		}, PROBE_TIMEOUT_MS);
+
+		proc.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
+		proc.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));
+		proc.once("error", (error) => {
+			clearTimeout(timer);
+			reject(error);
+		});
+		proc.once("close", (code) => {
+			clearTimeout(timer);
+			if (code !== 0) {
+				const detail = Buffer.concat(stderr).toString("utf8").trim();
+				reject(new Error(detail || `ffprobe exited with ${code}`));
+				return;
+			}
+			try {
+				const parsed = parseProbeOutput(
+					JSON.parse(Buffer.concat(stdout).toString("utf8")) as FfprobeOutput,
+				);
+				cache.set(url, headers, parsed);
+				resolve(parsed);
+			} catch (error) {
+				reject(error);
+			}
+		});
+	});
+}
+
+function shouldCopyVideo(options: RemuxRequestOptions): boolean {
+	if (options.forceVideoTranscode) {
+		return false;
+	}
+	if (!options.videoCodec) {
+		return false;
+	}
+	const codec = options.videoCodec.toLowerCase();
+	if (BROWSER_SAFE_VIDEO_CODECS.has(codec)) {
+		return true;
+	}
+	return codec === "hevc" && options.allowHevcCopy;
+}
+
+function shouldCopyAudio(options: RemuxRequestOptions): boolean {
+	if (!options.audioCodec) {
+		return false;
+	}
+	const codec = options.audioCodec.toLowerCase();
+	const channels = options.audioChannels ?? 0;
+	return codec === "aac" && channels > 0 && channels <= 2;
+}
+
+// Cap transcoded H.264 width at 1920px with even dimensions and 8-bit yuv420p:
+// prevents Apple VideoToolbox -12902 (kVTParameterErr) on 4K/10-bit/odd inputs
+// and keeps mobile CPU/bandwidth fast.
+const SAFE_VIDEO_FILTER = "scale='trunc(min(1920,iw)/2)*2':-2,format=yuv420p";
+
+function appendTranscodeVideoArgs(
+	args: string[],
+	options: RemuxRequestOptions,
+	mode: "remux" | "hls",
+): "videotoolbox" | "libx264" {
+	const useVideoToolbox = options.videoEncoder
+		? options.videoEncoder === "videotoolbox"
+		: options.os === "macos";
+	const gop = mode === "hls" ? "48" : "60";
+
+	args.push("-vf", SAFE_VIDEO_FILTER);
+	if (useVideoToolbox) {
+		args.push(
+			"-c:v",
+			"h264_videotoolbox",
+			"-b:v",
+			"5500k",
+			"-allow_sw",
+			"1",
+			"-profile:v",
+			"high",
+			"-pix_fmt",
+			"yuv420p",
+			"-g",
+			gop,
+		);
+	} else {
+		args.push(
+			"-c:v",
+			"libx264",
+			"-preset",
+			"veryfast",
+			"-crf",
+			"23",
+			"-profile:v",
+			"high",
+			"-pix_fmt",
+			"yuv420p",
+			"-g",
+			gop,
+		);
+	}
+	if (mode === "hls") {
+		args.push("-force_key_frames", "expr:gte(t,n_forced*2)");
+	}
+	return useVideoToolbox ? "videotoolbox" : "libx264";
+}
+
+/** Pure FFmpeg CLI argument builder for browser-safe fMP4 remuxing. */
+export function buildRemuxArgs(options: RemuxRequestOptions): {
+	args: string[];
+	videoMode: "copy" | "transcode";
+	videoEncoder: "videotoolbox" | "libx264" | null;
+	audioMode: "copy" | "transcode";
+} {
+	const args: string[] = ["-hide_banner", "-loglevel", "error"];
+	const formattedHeaders = formatFfmpegHeaders(options.headers ?? {});
+	if (formattedHeaders) {
+		args.push("-headers", formattedHeaders);
+	}
+	if (/^https?:\/\//i.test(options.url)) {
+		args.push(
+			"-reconnect",
+			"1",
+			"-reconnect_streamed",
+			"1",
+			"-reconnect_delay_max",
+			"5",
+		);
+	}
+	const start =
+		Number.isFinite(options.start) && options.start > 0 ? options.start : 0;
+	if (start > 0) {
+		args.push("-ss", start.toFixed(3));
+	}
+	args.push(
+		"-i",
+		options.url,
+		"-map",
+		"0:v:0?",
+		"-map",
+		`0:a:${Math.max(0, Math.floor(options.audioIndex))}?`,
+	);
+
+	const copyVideo = shouldCopyVideo(options);
+	let videoEncoder: "videotoolbox" | "libx264" | null = null;
+	if (copyVideo) {
+		args.push("-c:v", "copy");
+		if (options.videoCodec?.toLowerCase() === "hevc") {
+			args.push("-tag:v", "hvc1");
+		}
+	} else {
+		videoEncoder = appendTranscodeVideoArgs(args, options, "remux");
+	}
+
+	const copyAudio = shouldCopyAudio(options);
+	if (copyAudio) {
+		args.push("-c:a", "copy");
+	} else {
+		args.push("-c:a", "aac", "-ac", "2", "-b:a", "192k", "-ar", "48000");
+	}
+
+	args.push(
+		"-sn",
+		"-dn",
+		"-avoid_negative_ts",
+		"make_zero",
+		"-f",
+		"mp4",
+		"-movflags",
+		"frag_keyframe+empty_moov+default_base_moof",
+		"pipe:1",
+	);
+
+	return {
+		args,
+		videoMode: copyVideo ? "copy" : "transcode",
+		videoEncoder,
+		audioMode: copyAudio ? "copy" : "transcode",
+	};
+}
+
+/**
+ * Pure FFmpeg CLI argument builder for universal MPEG-TS HLS playback across
+ * Safari (Mac & iPadOS), Brave, Helium, Chrome, and Android.
+ */
+export function buildHlsArgs(
+	options: RemuxRequestOptions,
+	outputDir: string,
+): {
+	args: string[];
+	videoMode: "copy" | "transcode";
+	videoEncoder: "videotoolbox" | "libx264" | null;
+	audioMode: "copy" | "transcode";
+} {
+	const args: string[] = ["-hide_banner", "-loglevel", "error"];
+	const formattedHeaders = formatFfmpegHeaders(options.headers ?? {});
+	if (formattedHeaders) {
+		args.push("-headers", formattedHeaders);
+	}
+	if (/^https?:\/\//i.test(options.url)) {
+		args.push(
+			"-reconnect",
+			"1",
+			"-reconnect_streamed",
+			"1",
+			"-reconnect_delay_max",
+			"5",
+		);
+	}
+	// Fail stalled upstream reads instead of leaving an endless EVENT playlist.
+	if (/^https?:\/\//i.test(options.url)) {
+		args.push("-rw_timeout", "15000000");
+	}
+	const start =
+		Number.isFinite(options.start) && options.start > 0 ? options.start : 0;
+	if (start > 0) {
+		args.push("-ss", start.toFixed(3));
+	}
+	const tracks = options.audioTracks ?? [];
+	const multi = tracks.length > 1;
+	args.push("-i", options.url, "-map", "0:v:0");
+	if (multi) {
+		for (const track of tracks) {
+			args.push("-map", `0:a:${track.index}`);
+		}
+	} else {
+		const index = Math.max(0, Math.floor(options.audioIndex));
+		args.push("-map", `0:a:${index}${index === 0 ? "?" : ""}`);
+	}
+
+	// In MPEG-TS HLS, only H.264 is universally supported across Chromium + WebKit.
+	const copyVideo =
+		!options.forceVideoTranscode &&
+		options.videoCodec?.toLowerCase() === "h264";
+	let videoEncoder: "videotoolbox" | "libx264" | null = null;
+	if (copyVideo) {
+		args.push("-c:v", "copy");
+	} else {
+		videoEncoder = appendTranscodeVideoArgs(args, options, "hls");
+	}
+
+	const copyAudio = !multi && shouldCopyAudio(options);
+	if (copyAudio) {
+		args.push("-c:a", "copy");
+	} else {
+		args.push("-c:a", "aac", "-ac", "2", "-b:a", "192k", "-ar", "48000");
+	}
+
+	if (multi) {
+		args.push(
+			"-var_stream_map",
+			["v:0", ...tracks.map((_, index) => `a:${index}`)].join(" "),
+		);
+	}
+	args.push(
+		"-sn",
+		"-dn",
+		"-f",
+		"hls",
+		"-hls_time",
+		"2",
+		"-hls_list_size",
+		"0",
+		"-hls_playlist_type",
+		"event",
+		"-hls_segment_filename",
+		multi ? `${outputDir}/seg_%v_%05d.ts` : `${outputDir}/seg_%05d.ts`,
+		multi ? `${outputDir}/track_%v.m3u8` : `${outputDir}/index.m3u8`,
+	);
+
+	return {
+		args,
+		videoMode: copyVideo ? "copy" : "transcode",
+		videoEncoder,
+		audioMode: copyAudio ? "copy" : "transcode",
+	};
+}
+
+export function buildSubtitleArgs(
+	url: string,
+	headers: Record<string, string>,
+	subtitleIndex: number,
+): string[] {
+	const args: string[] = ["-hide_banner", "-loglevel", "error"];
+	const formattedHeaders = formatFfmpegHeaders(headers);
+	if (formattedHeaders) {
+		args.push("-headers", formattedHeaders);
+	}
+	args.push(
+		"-i",
+		url,
+		"-map",
+		`0:s:${Math.max(0, Math.floor(subtitleIndex))}`,
+		"-f",
+		"webvtt",
+		"pipe:1",
+	);
+	return args;
+}

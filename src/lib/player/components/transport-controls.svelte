@@ -38,11 +38,20 @@
 		boost,
 		boostPending,
 		onBoostSelect,
+		displayTime = undefined,
+		displayDuration = undefined,
+		onScrub = undefined,
 	}: {
 		transport: PlayerTransportState;
 		player: ReturnType<typeof createPlayerTransportActions>;
 		media: {
-			audioTracks: Array<{ id: number; label: string }>;
+			audioTracks: Array<{
+				id: number;
+				label: string;
+				language?: string;
+				codec?: string;
+				channels?: number;
+			}>;
 			activeAudioTrack: number;
 			selectAudioTrack: (id: number) => void;
 		};
@@ -70,7 +79,19 @@
 		boost: number;
 		boostPending: boolean;
 		onBoostSelect: (level: number) => void;
+		displayTime?: number;
+		displayDuration?: number;
+		onScrub?: (value: number) => void;
 	} = $props();
+
+	const shownTime = $derived(
+		displayTime !== undefined ? displayTime : transport.currentTime,
+	);
+	const shownDuration = $derived(
+		displayDuration !== undefined && displayDuration > 0
+			? displayDuration
+			: transport.duration,
+	);
 </script>
 
 <!-- The container is click-transparent so the info overlay behind it stays
@@ -121,20 +142,20 @@
     <div
       class="flex items-center gap-3 text-xs font-medium tabular-nums text-white/80"
     >
-      <span class="w-12 shrink-0">{formatTime(transport.currentTime)}</span>
+      <span class="w-12 shrink-0">{formatTime(shownTime)}</span>
       <div class="min-w-0 flex-1">
         <ScrubBar
           {transport}
           {bufferedRatio}
           {progressRatio}
           {chapters}
-          onScrub={player.onScrub}
+          displayTime={shownTime}
+          displayDuration={shownDuration}
+          onScrub={onScrub ?? player.onScrub}
         />
       </div>
       <span class="w-12 shrink-0 text-right text-white/55"
-        >-{formatTime(
-          Math.max(0, transport.duration - transport.currentTime),
-        )}</span
+        >-{formatTime(Math.max(0, shownDuration - shownTime))}</span
       >
     </div>
     <ControlRow

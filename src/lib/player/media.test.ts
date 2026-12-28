@@ -26,9 +26,14 @@ describe("nativeAudioSnapshot", () => {
 			]),
 		);
 		expect(snapshot.tracks).toEqual([
-			{ id: 0, label: "Director's commentary", language: "en" },
-			{ id: 1, label: "fr", language: "fr" },
-			{ id: 2, label: "Track 3", language: "" },
+			{
+				id: 0,
+				label: "Director's commentary",
+				language: "en",
+				source: "native",
+			},
+			{ id: 1, label: "fr", language: "fr", source: "native" },
+			{ id: 2, label: "Track 3", language: "", source: "native" },
 		]);
 	});
 
@@ -76,7 +81,7 @@ describe("attachNativeAudioTracks", () => {
 
 		expect(onChange).toHaveBeenCalledTimes(1);
 		expect(onChange).toHaveBeenCalledWith(
-			[{ id: 0, label: "English", language: "en" }],
+			[{ id: 0, label: "English", language: "en", source: "native" }],
 			0,
 		);
 	});
@@ -106,8 +111,8 @@ describe("attachNativeAudioTracks", () => {
 		listeners.addtrack();
 		expect(onChange).toHaveBeenLastCalledWith(
 			[
-				{ id: 0, label: "English", language: "en" },
-				{ id: 1, label: "French", language: "fr" },
+				{ id: 0, label: "English", language: "en", source: "native" },
+				{ id: 1, label: "French", language: "fr", source: "native" },
 			],
 			0,
 		);

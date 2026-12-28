@@ -4,6 +4,8 @@ import { BUILT_IN_BACKEND } from "#lib/backend/tokens.js";
 import { LocalDownloads } from "#lib/downloads/local-downloads.js";
 import { LOCAL_DOWNLOADS } from "#lib/downloads/tokens.js";
 import { refreshSession } from "#lib/nuvio/backend.js";
+import { PluginStore } from "#lib/plugins/store.js";
+import { PLUGIN_STORE } from "#lib/plugins/tokens.js";
 import { registerUserDataServices } from "#lib/userdata/server.js";
 import { dev } from "$app/env";
 import {
@@ -131,6 +133,7 @@ serverServices
 		(c) =>
 			new ActivityTracker(c.get(DATABASE), c.get(LOGGER).scoped("Activity")),
 	)
+	.register(PLUGIN_STORE, (c) => new PluginStore(c.get(DATABASE)))
 	.register(
 		SESSION,
 		(c) =>

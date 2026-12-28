@@ -15,6 +15,7 @@ export default defineConfig({
 						"src/**/*.{test,spec}.ts",
 						"scripts/**/*.{test,spec}.ts",
 						"desktop/src/**/*.test.ts",
+						"companion/**/*.test.ts",
 					],
 					exclude: ["src/**/*.svelte.test.ts"],
 					environment: "node",

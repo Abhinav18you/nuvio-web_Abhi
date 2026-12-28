@@ -3,22 +3,30 @@
 	import CopyIcon from "@lucide/svelte/icons/copy";
 	import ExternalLinkIcon from "@lucide/svelte/icons/external-link";
 	import LayersIcon from "@lucide/svelte/icons/layers";
+	import ServerIcon from "@lucide/svelte/icons/server";
 	import TriangleAlertIcon from "@lucide/svelte/icons/triangle-alert";
 	import { Button } from "#lib/components/ui/button/index.js";
 	import { m } from "#lib/i18n/index.js";
 	import { externalPlayerHandoff } from "#lib/player/external-player.js";
 	import { theme } from "#lib/settings/theme.svelte.js";
 	import { browser } from "$app/env";
+	import { resolve } from "$app/paths";
 
 	let {
 		message,
+		escalationReason = null,
 		externalUrl = null,
+		onTryProxy,
 		onSources,
 		onBack,
 	}: {
 		message: string;
+		/** Optional detailed reason explaining why browser-only playback failed. */
+		escalationReason?: string | null;
 		/** Direct stream URL for the external-player handoff. */
 		externalUrl?: string | null;
+		/** Optional retry through the companion server proxy. */
+		onTryProxy?: () => void;
 		onSources?: () => void;
 		onBack?: () => void;
 	} = $props();
@@ -64,13 +72,26 @@
 >
   <TriangleAlertIcon class="size-8 text-destructive" />
   <h2 class="text-lg font-semibold">{m.player_cant_play()}</h2>
-  <p class="max-w-sm text-sm text-white/70">{message}</p>
+  <p class="max-h-[35vh] max-w-lg overflow-auto break-words text-sm text-white/70">{message}</p>
+  {#if escalationReason && !onTryProxy}
+    <p class="max-w-md rounded-lg bg-white/10 px-3 py-2 text-xs text-white/80">
+      {escalationReason}
+    </p>
+  {/if}
   <div class="mt-1 flex flex-wrap items-center justify-center gap-2">
+    {#if onTryProxy}
+      <Button onclick={onTryProxy}>
+        <ServerIcon data-icon="inline-start" /> {m.player_try_companion_proxy()}
+      </Button>
+    {/if}
     {#if onSources}
-      <Button onclick={onSources}>
+      <Button variant={onTryProxy ? "secondary" : "default"} onclick={onSources}>
         <LayersIcon data-icon="inline-start" /> {m.player_choose_another_source()}
       </Button>
     {/if}
+    <Button variant="secondary" href={resolve("settings/server")}>
+      <ServerIcon data-icon="inline-start" /> {m.player_open_streaming_server()}
+    </Button>
     {#if externalUrl}
       {#if handoff?.kind === "link"}
         <Button variant="secondary" href={handoff.href}>

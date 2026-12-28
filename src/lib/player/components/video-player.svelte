@@ -2,13 +2,15 @@
 	import ArrowLeftIcon from "@lucide/svelte/icons/arrow-left";
 	import { untrack } from "svelte";
 	import { toast } from "svelte-sonner";
-	import { m } from "#lib/i18n/index.js";
+	import { getLocale, m } from "#lib/i18n/index.js";
+	import { formatAudioTrackLabel } from "#lib/player/audio-language.js";
 	import {
 		type Chapter,
 		rangeReader,
 		readChapters,
 		segmentChapters,
 	} from "#lib/player/chapters.js";
+	import { companionSession } from "#lib/player/hls-playback.js";
 	import { handlePlayerKey } from "#lib/player/keymap.js";
 	import { stepRate } from "#lib/player/rates.js";
 	import { createPlayerBroadcastSync } from "#lib/player/state/broadcast.svelte.js";
@@ -77,6 +79,14 @@
 		onSubtitleAppearance,
 		onEpisodes,
 		onNext,
+		externalAudioTracks = [],
+		externalAudioIndex = null,
+		onSelectExternalAudio,
+		timeOffset = 0,
+		knownDuration = null,
+		onRequestSeek,
+		escalationReason = null,
+		onTryProxy,
 	}: VideoPlayerProps = $props();
 
 	let container = $state<HTMLDivElement | null>(null);
@@ -100,7 +110,7 @@
 		tryRemux: () => fixSource("container"),
 		onFatal: (message) => {
 			fatalError = message;
-			onUnplayable?.(transport.currentTime || startTime);
+			onUnplayable?.(timeOffset + (transport.currentTime || startTime), message);
 		},
 		onEnded: () => onEnded?.(),
 	});
@@ -120,6 +130,7 @@
 	createPlayerBroadcastSync({
 		video: () => video,
 		paused: () => transport.paused,
+		independent: () => Boolean(companionSession(src)),
 	});
 
 	const infoOverlay = createInfoOverlayController({
@@ -180,14 +191,15 @@
 			onLoad: resetForNewSource,
 			onFatal: (message) => {
 				fatalError = message;
-				onUnplayable?.(transport.currentTime || startTime);
+				onUnplayable?.(timeOffset + (transport.currentTime || startTime), message);
 			},
 			audioPreference: () => ({
 				languages: audioLanguages,
 				track: initialAudioTrack,
 			}),
 			tryFix: (reason) => fixSource(reason),
-			onProgress: (position, total) => reportProgress?.(position, total),
+			onProgress: (position, total) =>
+				reportProgress?.(position + timeOffset, knownDuration ?? total),
 		});
 	// Read once: a save that lands after a navigation still belongs to this video.
 	const reportProgress = untrack(() => onProgress);
@@ -235,7 +247,7 @@
 	$effect(() => {
 		const current = src;
 		embeddedChapters = [];
-		if (!current) {
+		if (!current || current.toLowerCase().includes(".m3u8")) {
 			return;
 		}
 		const controller = new AbortController();
@@ -283,23 +295,59 @@
 		}
 	}
 
-	// The control row's view of the audio tracks : a pick is reported upward.
+	// The control row's view of the audio tracks : companion-probed tracks take
+	// priority when present (so Hindi/English/DTS/TrueHD always appear); a pick
+	// is reported upward and persisted as preference.
+	const hasExternalAudio = $derived(
+		Boolean(onSelectExternalAudio) && externalAudioTracks.length > 0,
+	);
+	// Alternate renditions are in ffprobe order. Preserve the richer labels
+	// while letting hls.js or WebKit switch without replacing the video.
+	const inPlaceAudio = $derived(hasExternalAudio && externalAudioTracks.length > 1 &&
+		media.audioTracks.length === externalAudioTracks.length &&
+		companionSession(src)?.searchParams.get("multi") === "1");
 	const audioControls = {
 		get audioTracks() {
-			return media.audioTracks;
+			return hasExternalAudio ? externalAudioTracks : media.audioTracks;
 		},
 		get activeAudioTrack() {
+			if (hasExternalAudio && !inPlaceAudio) {
+				return externalAudioIndex ?? 0;
+			}
 			return media.activeAudioTrack;
 		},
 		selectAudioTrack(id: number) {
-			media.selectAudioTrack(id);
+			const tracks = hasExternalAudio ? externalAudioTracks : media.audioTracks;
+			const picked = tracks.find((track) => track.id === id);
+			if (hasExternalAudio && !inPlaceAudio && onSelectExternalAudio) {
+				onSelectExternalAudio(id, transport.currentTime + timeOffset);
+			} else {
+				media.selectAudioTrack(id);
+			}
 			onPlaybackSettings?.({
 				audioTrack: id,
-				audioLanguage:
-					media.audioTracks.find((track) => track.id === id)?.language ?? "",
+				audioLanguage: picked?.language ?? "",
 			});
 		},
 	};
+
+	function cycleAudioTrack() {
+		const tracks = audioControls.audioTracks;
+		if (tracks.length < 2) {
+			return;
+		}
+		const currentIdx = tracks.findIndex(
+			(track) => track.id === audioControls.activeAudioTrack,
+		);
+		const nextTrack = tracks[(currentIdx + 1) % tracks.length];
+		audioControls.selectAudioTrack(nextTrack.id);
+		const label = formatAudioTrackLabel(
+			nextTrack,
+			getLocale(),
+			m.player_audio_track_fallback({ number: nextTrack.id + 1 }),
+		);
+		toast(m.player_audio_switched({ track: label }), { id: "audio-track" });
+	}
 
 	// A caption the viewer picked (not the auto-pick) is reported upward.
 	function reportCaption(key: string | null) {
@@ -316,12 +364,31 @@
 	}
 
 	const bufferedEnd = $derived(transport.buffered.at(-1)?.end ?? 0);
+	const effectiveDuration = $derived(
+		knownDuration && knownDuration > 0 ? knownDuration : transport.duration,
+	);
+	const effectiveTime = $derived(timeOffset + transport.currentTime);
 	const progressRatio = $derived(
-		transport.duration ? transport.currentTime / transport.duration : 0,
+		effectiveDuration ? Math.min(1, effectiveTime / effectiveDuration) : 0,
 	);
 	const bufferedRatio = $derived(
-		transport.duration ? bufferedEnd / transport.duration : 0,
+		effectiveDuration
+			? Math.min(1, (timeOffset + bufferedEnd) / effectiveDuration)
+			: 0,
 	);
+
+	function handleScrub(targetTime: number) {
+		if (!onRequestSeek) {
+			player.onScrub(targetTime);
+			return;
+		}
+		const localTarget = targetTime - timeOffset;
+		if (localTarget >= 0 && localTarget <= bufferedEnd) {
+			player.onScrub(localTarget);
+		} else {
+			onRequestSeek(Math.max(0, targetTime),audioControls.activeAudioTrack);
+		}
+	}
 
 	const cueFontSize = $derived(subtitleFontSize(subtitleSize));
 	const cueBackground = $derived(
@@ -412,6 +479,7 @@
 			adjustVolume: player.adjustVolume,
 			toggleFullscreen: () => void player.toggleFullscreen(),
 			toggleMute: () => (transport.muted = !transport.muted),
+			cycleAudio: cycleAudioTrack,
 			cycleCaption: () => {
 				const key = captions.cycleCaption();
 				if (key !== undefined) {
@@ -539,9 +607,11 @@
       ? m.player_audio_converted()
       : m.player_loading_stream()}
     {fatalError}
+    {escalationReason}
     silentAudioIssue={silentAudio.issue}
     videoDecodeIssue={videoDecode.issue}
     {externalUrl}
+    {onTryProxy}
     {onSources}
     {onBack}
     onDismissSilentAudio={() => silentAudio.dismiss()}
@@ -604,6 +674,9 @@
     {onSources}
     {bufferedRatio}
     {progressRatio}
+    displayTime={effectiveTime}
+    displayDuration={effectiveDuration}
+    onScrub={handleScrub}
     {chapters}
     {onNext}
     {onEpisodes}

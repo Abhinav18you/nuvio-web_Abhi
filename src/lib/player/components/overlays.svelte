@@ -23,9 +23,11 @@
 		loading,
 		loadingLabel,
 		fatalError,
+		escalationReason = null,
 		silentAudioIssue,
 		videoDecodeIssue,
 		externalUrl = null,
+		onTryProxy,
 		onSources,
 		onBack,
 		onDismissSilentAudio,
@@ -50,9 +52,11 @@
 		loading: boolean;
 		loadingLabel: string;
 		fatalError: string | null;
+		escalationReason?: string | null;
 		silentAudioIssue: AudioIssue | null;
 		videoDecodeIssue: boolean;
 		externalUrl?: string | null;
+		onTryProxy?: () => void;
 		onSources?: () => void;
 		onBack?: () => void;
 		onDismissSilentAudio: () => void;
@@ -90,7 +94,14 @@
 {/if}
 
 {#if fatalError}
-  <FatalErrorScreen message={fatalError} {externalUrl} {onSources} {onBack} />
+  <FatalErrorScreen
+    message={fatalError}
+    {escalationReason}
+    {externalUrl}
+    {onTryProxy}
+    {onSources}
+    {onBack}
+  />
 {/if}
 
 {#if showSkipIntro}

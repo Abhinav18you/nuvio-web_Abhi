@@ -56,9 +56,11 @@ const CONTENT_SECURITY_POLICY = [
 		: "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
 	"style-src 'self' 'unsafe-inline'",
 	"img-src 'self' https: http: data: blob:",
-	"media-src 'self' https: blob:",
+	"media-src 'self' https: http: blob:",
 	"font-src 'self' data:",
-	dev ? "connect-src 'self' https: ws: wss:" : "connect-src 'self' https:",
+	dev
+		? "connect-src 'self' https: http: ws: wss:"
+		: "connect-src 'self' https: http:",
 	"worker-src 'self' blob:",
 	"frame-src https://www.youtube-nocookie.com",
 	"frame-ancestors 'none'",

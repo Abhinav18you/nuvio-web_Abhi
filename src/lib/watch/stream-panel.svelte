@@ -21,6 +21,7 @@
 	import ZapIcon from "@lucide/svelte/icons/zap";
 	import { cubicOut } from "svelte/easing";
 	import { fade, fly } from "svelte/transition";
+	import { companion } from "#lib/companion/config.svelte.js";
 	import ChoiceList from "#lib/components/layout/choice-list.svelte";
 	import FilterDrawer from "#lib/components/layout/filter-drawer.svelte";
 	import { Separator } from "#lib/components/ui/separator/index.js";
@@ -101,17 +102,18 @@
 	let refreshing = $state(false);
 	let filtersOpen = $state(false);
 
-	// Filters. Default: direct sources only, likely-silent hidden.
+	// Filters. Default: direct sources only; include Dolby/DTS streams automatically
+	// when the optional companion server is connected (or show the filter pill).
 	let kinds = $state<Set<StreamKind>>(new Set(["direct"]));
 	let quality = $state<string | null>(null);
 	let addonFilter = $state<string | null>(null);
-	let showSilent = $state(false);
+	let showSilent = $state(companion.connected);
 
 	function resetFilters() {
 		kinds = new Set(["direct"]);
 		quality = null;
 		addonFilter = null;
-		showSilent = false;
+		showSilent = companion.connected;
 	}
 
 	// Reset whenever the target video changes.
