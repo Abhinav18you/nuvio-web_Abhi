@@ -1,3 +1,4 @@
+import { companionSession } from "#lib/player/hls-playback.js";
 import type { AudioPreference } from "#lib/player/transmux-session.js";
 import { createPlayerMedia } from "./media.svelte.ts";
 import { createProgressReporter } from "./progress.svelte.ts";
@@ -43,9 +44,9 @@ export function createPlaybackDiagnostics(deps: {
 	const silentAudio = createSilentAudioWatch({
 		src: deps.src,
 		video: deps.video,
-		hls: () => media.hls,
+		hls: () => (companionSession(deps.src()) ? null : media.hls),
 		audioRisky: deps.audioRisky,
-		audioPlanned: () => media.fixing,
+		audioPlanned: () => media.fixing || Boolean(companionSession(deps.src())),
 		blocked: () => Boolean(deps.fatalError()),
 		onTrackSwitch: (index) => {
 			media.activeAudioTrack = index;

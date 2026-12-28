@@ -21,6 +21,19 @@ export function companionSession(src: string): URL | null {
 	}
 }
 
+/** An EVENT playlist grows as FFmpeg writes segments. Its current end is never
+ * a reliable movie duration, even when the media element reports a finite value. */
+export function movieDuration(
+	...values: (number | null | undefined)[]
+): number | null {
+	return (
+		values.find(
+			(value): value is number =>
+				typeof value === "number" && Number.isFinite(value) && value > 0,
+		) ?? null
+	);
+}
+
 export function releaseSession(url: URL): void {
 	const close = new URL("close", url);
 	void fetch(close, {
@@ -43,10 +56,12 @@ function cleanDetail(raw: string): string {
 		.slice(0, 360);
 }
 
-function responseError(value: unknown): string {
+function responseError(raw: unknown): string {
 	try {
-		if (value instanceof ArrayBuffer)
-			value = new TextDecoder().decode(value.slice(0, 4096));
+		const value =
+			raw instanceof ArrayBuffer
+				? new TextDecoder().decode(raw.slice(0, 4096))
+				: raw;
 		const body =
 			typeof value === "string" ? JSON.parse(value.slice(0, 4096)) : value;
 		if (
@@ -66,8 +81,8 @@ function responseError(value: unknown): string {
 export function describeHlsError(
 	data: Pick<
 		ErrorData,
-		"type" | "details" | "response" | "networkDetails" | "reason" | "error"
-	>,
+		"type" | "details" | "response" | "networkDetails" | "reason"
+	> & { error?: Error },
 ): string {
 	const network = data.networkDetails as XMLHttpRequest | undefined;
 	const status = data.response?.code || network?.status;

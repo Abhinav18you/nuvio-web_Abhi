@@ -26,6 +26,7 @@ export interface PlaybackRouteInput {
 	forceProxy: boolean;
 	remuxRequested: boolean;
 	forceVideoTranscode?: boolean;
+	singleAudio?: boolean;
 	audioIndex: number;
 	startAt: number;
 	sessionId: string;
@@ -182,7 +183,8 @@ function routeWithCompanion(
 			videoCodec: input.probe?.videoCodec ?? stream.videoCodec,
 			allowHevcCopy: input.allowHevcInBrowser,
 			forceVideoTranscode: input.forceVideoTranscode,
-			multiAudio: (input.probe?.audioTracks.length ?? 0) > 1,
+			multiAudio:
+				!input.singleAudio && (input.probe?.audioTracks.length ?? 0) > 1,
 		});
 		if (src) {
 			return {

@@ -89,11 +89,7 @@
 	const shownTime = $derived(
 		displayTime !== undefined ? displayTime : transport.currentTime,
 	);
-	const shownDuration = $derived(
-		displayDuration !== undefined && displayDuration > 0
-			? displayDuration
-			: transport.duration,
-	);
+	const shownDuration = $derived(displayDuration ?? transport.duration);
 </script>
 
 <!-- The container is click-transparent so the info overlay behind it stays
@@ -157,7 +153,7 @@
         />
       </div>
       <span class="w-12 shrink-0 text-right text-white/55"
-        >-{formatTime(Math.max(0, shownDuration - shownTime))}</span
+        >{shownDuration > 0 ? `-${formatTime(Math.max(0, shownDuration - shownTime))}` : "–:––"}</span
       >
     </div>
     <ControlRow

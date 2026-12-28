@@ -10,8 +10,8 @@
 		progressRatio,
 		chapters,
 		onScrub,
-		displayTime = undefined,
-		displayDuration = undefined,
+		displayTime,
+		displayDuration,
 	}: {
 		transport: PlayerTransportState;
 		bufferedRatio: number;
@@ -22,11 +22,7 @@
 		displayDuration?: number;
 	} = $props();
 
-	const totalDuration = $derived(
-		displayDuration !== undefined && displayDuration > 0
-			? displayDuration
-			: transport.duration,
-	);
+	const totalDuration = $derived(displayDuration ?? transport.duration);
 	const current = $derived(
 		displayTime !== undefined ? displayTime : transport.currentTime,
 	);
@@ -36,7 +32,9 @@
 	let hoverRatio = $state<number | null>(null);
 
 	const hovered = $derived(
-		hoverRatio === null ? null : chapterAt(chapters, hoverRatio * totalDuration),
+		hoverRatio === null
+			? null
+			: chapterAt(chapters, hoverRatio * totalDuration),
 	);
 
 	function handleScrub(event: Event) {
@@ -106,6 +104,7 @@
   <input
     type="range"
     min="0"
+    disabled={!totalDuration}
     max={totalDuration || 0}
     step="0.1"
     value={current}

@@ -727,6 +727,7 @@
         initialBoost={playbackSettings.boost}
         initialSubtitleOffset={playbackSettings.subtitleOffset}
         onPlaybackSettings={(patch) => {
+          if (patch.audioTrack != null) playback.rememberAudio(patch.audioTrack);
           picked.pick(patch);
           if (patch.audioLanguage) {
             playback.persistAudioLanguage(patch.audioLanguage);
@@ -746,9 +747,10 @@
           companion.connected ? playback.selectCompanionAudio : undefined
         }
         timeOffset={route.mode === "companion-remux" ? route.startOffset : 0}
+        onSourceDuration={route.mode === "companion-remux" ? undefined : playback.rememberDuration}
         knownDuration={
           route.mode === "companion-remux"
-            ? (playback.companionProbe?.duration ?? null)
+            ? (playback.duration ?? (resume?.duration ? resume.duration / 1000 : null))
             : null
         }
         onRequestSeek={

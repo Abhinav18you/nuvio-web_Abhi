@@ -96,6 +96,7 @@ export interface VideoPlayerProps {
 	 * position reached: the page can hand it to something that can.
 	 */
 	onUnplayable?: (position: number, message: string) => void;
+	onSourceDuration?: (duration: number) => void;
 	/** Fired once when playback first reaches `outroStart`. */
 	onOutro?: () => void;
 	onBack?: () => void;

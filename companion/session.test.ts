@@ -95,3 +95,27 @@ it("redeems a device invitation once without revealing the persistent key", () =
 	expect(window.accept(second)).toBe(true);
 	expect(window.accept(window.code)).toBe(true);
 });
+
+it("aligns audio and video at mid-GOP HLS seeks", () => {
+	const input = {
+		url: "https://media.invalid/file.mkv",
+		audioIndex: 1,
+		start: 1826.6,
+		videoCodec: "h264",
+		audioCodec: "aac",
+		audioChannels: 2,
+		allowHevcCopy: false,
+		os: "macos" as const,
+	};
+	const copy = buildHlsArgs({ ...input, audioCodec: "ac3" }, "/tmp");
+	expect(copy.args.slice(0, copy.args.indexOf("-i"))).toContain(
+		"-noaccurate_seek",
+	);
+	const retry = buildHlsArgs({ ...input, forceVideoTranscode: true }, "/tmp");
+	expect(retry.audioMode).toBe("transcode");
+	expect(retry.args).not.toContain("-noaccurate_seek");
+	expect(
+		buildHlsArgs({ ...input, start: 0, forceVideoTranscode: true }, "/tmp")
+			.audioMode,
+	).toBe("copy");
+});

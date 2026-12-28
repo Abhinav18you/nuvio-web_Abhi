@@ -1,13 +1,13 @@
 import type Hls from "hls.js";
 import { untrack } from "svelte";
-import {
-	companionSession,
-	releaseSession,
-	describeHlsError,
-	describeMediaError,
-} from "#lib/player/hls-playback.js";
 import { m } from "#lib/i18n/index.js";
 import { preferredTrackIndex } from "#lib/player/audio-language.js";
+import {
+	companionSession,
+	describeHlsError,
+	describeMediaError,
+	releaseSession,
+} from "#lib/player/hls-playback.js";
 import {
 	type AudioTrackOption,
 	attachNativeAudioTracks,
@@ -66,7 +66,9 @@ function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 	let failed = false;
 	const clear = () => clearTimeout(timer);
 	const fatal = (message: string) => {
-		if (cancelled || failed) return;
+		if (cancelled || failed) {
+			return;
+		}
 		failed = true;
 		clear();
 		hooks.onFatal(message);
@@ -97,52 +99,25 @@ function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 				native();
 				return;
 			}
-			const isCompanionHls = Boolean(session);
-			const instance = new HlsClass({
-				maxBufferLength: 30,
-				...(isCompanionHls
-					? {
-							// An EVENT manifest is an on-demand movie growing from
-							// the requested position. Never jump to the encoder's live edge.
-							startPosition: 0,
-							lowLatencyMode: false,
-							backBufferLength: 45,
-							manifestLoadPolicy: {
-								default: {
-									maxTimeToFirstByteMs: 35_000,
-									maxLoadTimeMs: 40_000,
-									timeoutRetry: null,
-									errorRetry: null,
-								},
-							},
-						}
-					: {}),
-			});
+			const instance = createHls(HlsClass, Boolean(session));
 			instance.on(HlsClass.Events.ERROR, (_event, data) => {
-				if (data.fatal) {
+				const missingAudio =
+					session &&
+					data.details === HlsClass.ErrorDetails.AUDIO_TRACK_LOAD_ERROR &&
+					data.response?.code === 404;
+				if (data.fatal || missingAudio) {
 					fatal(describeHlsError(data));
 				}
 			});
-			const syncAudio = () =>
-				hooks.onAudio(
-					instance.audioTracks.map((track, index) => ({
-						id: index,
-						label:
-							track.name ||
-							track.lang ||
-							m.player_audio_track_fallback({ number: index + 1 }),
-						language: track.lang ?? "",
-						default: track.default,
-						source: "hls" as const,
-					})),
-					instance.audioTrack,
-				);
-			instance.on(HlsClass.Events.AUDIO_TRACKS_UPDATED, syncAudio);
-			instance.on(HlsClass.Events.AUDIO_TRACK_SWITCHED, syncAudio);
+			const stopAudio = observeAudio(HlsClass, instance, hooks, {
+				isCompanion: Boolean(session),
+				fatal,
+			});
 			hooks.onHls(instance);
 			instance.loadSource(src);
 			instance.attachMedia(el);
 			cleanup = () => {
+				stopAudio();
 				instance.destroy();
 				hooks.onHls(null);
 			};
@@ -161,7 +136,9 @@ function attachHls(el: HTMLVideoElement, src: string, hooks: AttachHooks) {
 		el.removeEventListener("canplay", clear);
 		el.removeEventListener("error", nativeError);
 		cleanup?.();
-		if (session) releaseSession(session);
+		if (session) {
+			releaseSession(session);
+		}
 	};
 }
 
@@ -288,7 +265,15 @@ export function createPlayerMedia(deps: MediaDeps) {
 		if (fix) {
 			fix.session.selectAudioTrack(id);
 		} else if (hls) {
-			hls.audioTrack = id;
+			if (
+				companionSession(deps.src()) &&
+				(deps.video()?.readyState ?? 0) >= 2
+			) {
+				// Keep the current audio buffered until the new rendition is ready.
+				hls.nextAudioTrack = id;
+			} else {
+				hls.audioTrack = id;
+			}
 		} else if (!enableNativeTrack(deps.video(), id)) {
 			return;
 		}
@@ -372,4 +357,69 @@ export function createPlayerMedia(deps: MediaDeps) {
 		},
 		fix: sourceFix.request,
 	};
+}
+
+function createHls(HlsClass: typeof Hls, isCompanionHls: boolean) {
+	return new HlsClass({
+		maxBufferLength: 30,
+		...(isCompanionHls
+			? {
+					// An EVENT manifest is an on-demand movie growing from
+					// the requested position. Never jump to the encoder's live edge.
+					startPosition: 0,
+					lowLatencyMode: false,
+					backBufferLength: 45,
+					manifestLoadPolicy: {
+						default: {
+							maxTimeToFirstByteMs: 35_000,
+							maxLoadTimeMs: 40_000,
+							timeoutRetry: null,
+							errorRetry: null,
+						},
+					},
+				}
+			: {}),
+	});
+}
+function observeAudio(
+	HlsClass: typeof Hls,
+	instance: Hls,
+	hooks: AttachHooks,
+	{
+		isCompanion,
+		fatal,
+	}: { isCompanion: boolean; fatal: (message: string) => void },
+) {
+	const syncAudio = () =>
+		hooks.onAudio(
+			instance.audioTracks.map((track, index) => ({
+				id: index,
+				label:
+					track.name ||
+					track.lang ||
+					m.player_audio_track_fallback({ number: index + 1 }),
+				language: track.lang ?? "",
+				default: track.default,
+				source: "hls" as const,
+			})),
+			instance.audioTrack,
+		);
+	instance.on(HlsClass.Events.AUDIO_TRACKS_UPDATED, syncAudio);
+	let switching: ReturnType<typeof setTimeout> | undefined;
+	if (isCompanion) {
+		instance.on(HlsClass.Events.AUDIO_TRACK_SWITCHING, (_, data) => {
+			clearTimeout(switching);
+			if (data.flushImmediate === false) {
+				switching = setTimeout(
+					() => fatal("HLS · Audio track switch stalled"),
+					6000,
+				);
+			}
+		});
+	}
+	instance.on(HlsClass.Events.AUDIO_TRACK_SWITCHED, () => {
+		clearTimeout(switching);
+		syncAudio();
+	});
+	return () => clearTimeout(switching);
 }

@@ -471,7 +471,10 @@ export function buildHlsArgs(
 		videoEncoder = appendTranscodeVideoArgs(args, options, "hls");
 	}
 
-	const copyAudio = !multi && shouldCopyAudio(options);
+	// At a non-keyframe seek, copying AAC while encoding video leaves audio
+	// preroll before the first picture. Trim both streams with accurate seek.
+	const copyAudio =
+		!multi && (copyVideo || !options.start) && shouldCopyAudio(options);
 	if (copyAudio) {
 		args.push("-c:a", "copy");
 	} else {
@@ -578,11 +581,7 @@ function hlsInput(options: RemuxRequestOptions) {
 	) {
 		args.push("-hwaccel", "videotoolbox");
 	}
-	const start =
-		Number.isFinite(options.start) && options.start > 0 ? options.start : 0;
-	if (start > 0) {
-		args.push("-ss", start.toFixed(3));
-	}
+	appendHlsSeek(args, options.start, copyVideo);
 	return { args, copyVideo, fmp4 };
 }
 
@@ -622,4 +621,15 @@ function mapInputs(args: string[], options: RemuxRequestOptions) {
 	}
 
 	return { tracks, multi };
+}
+
+function appendHlsSeek(args: string[], start: number, copyVideo: boolean) {
+	if (!Number.isFinite(start) || start <= 0) {
+		return;
+	}
+	args.push("-ss", start.toFixed(3));
+	// Keep matching audio preroll when video starts at the preceding keyframe.
+	if (copyVideo) {
+		args.push("-noaccurate_seek");
+	}
 }

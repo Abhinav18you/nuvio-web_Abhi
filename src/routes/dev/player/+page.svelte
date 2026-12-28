@@ -135,6 +135,8 @@
     title="Player harness"
     subheading="dev only"
     startTime={start}
+    knownDuration={numParam("duration")}
+    timeOffset={numParam("offset") ?? 0}
     {externalUrl}
     {videoRisky}
     {audioLanguages}

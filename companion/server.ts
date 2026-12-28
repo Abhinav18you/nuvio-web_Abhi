@@ -25,7 +25,7 @@ import {
 } from "./security.ts";
 import type { CompanionOs, HealthResponse } from "./types.ts";
 
-export const COMPANION_VERSION = "1.2.1";
+export const COMPANION_VERSION = "1.2.2";
 const DEFAULT_PORT = 11_470;
 
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
 	companionSession,
 	describeHlsError,
+	movieDuration,
 	playbackSessionId,
 } from "./hls-playback.ts";
 
@@ -28,4 +29,9 @@ describe("companion HLS", () => {
 		expect(message).toContain("FFmpeg 403");
 		expect(message).not.toContain("hidden");
 	});
+});
+
+it("keeps the full file duration across scans and rejects unavailable durations", () => {
+	expect(movieDuration(null, 3600, 30)).toBe(3600);
+	expect(movieDuration(Number.NaN, Number.POSITIVE_INFINITY, 0, -1)).toBeNull();
 });

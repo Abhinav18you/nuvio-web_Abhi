@@ -10,7 +10,7 @@
 		readChapters,
 		segmentChapters,
 	} from "#lib/player/chapters.js";
-	import { companionSession } from "#lib/player/hls-playback.js";
+	import { companionSession, movieDuration } from "#lib/player/hls-playback.js";
 	import { handlePlayerKey } from "#lib/player/keymap.js";
 	import { stepRate } from "#lib/player/rates.js";
 	import { createPlayerBroadcastSync } from "#lib/player/state/broadcast.svelte.js";
@@ -73,6 +73,7 @@
 		onProgress,
 		onEnded,
 		onUnplayable,
+		onSourceDuration,
 		onOutro,
 		onBack,
 		onSources,
@@ -113,7 +114,7 @@
 		onFatal: (message) => {
 			fatalError = message;
 			onUnplayable?.(
-				timeOffset + (transport.currentTime || startTime),
+				timeOffset + (video?.currentTime || transport.currentTime || startTime),
 				message,
 			);
 		},
@@ -197,7 +198,8 @@
 			onFatal: (message) => {
 				fatalError = message;
 				onUnplayable?.(
-					timeOffset + (transport.currentTime || startTime),
+					timeOffset +
+						(video?.currentTime || transport.currentTime || startTime),
 					message,
 				);
 			},
@@ -206,8 +208,15 @@
 				track: initialAudioTrack,
 			}),
 			tryFix: (reason) => fixSource(reason),
-			onProgress: (position, total) =>
-				reportProgress?.(position + timeOffset, knownDuration ?? total),
+			onProgress: (position, total) => {
+				const duration = movieDuration(
+					knownDuration,
+					companionSession(src) ? null : total,
+				);
+				if (duration) {
+					reportProgress?.(position + timeOffset, duration);
+				}
+			},
 		});
 	// Read once: a save that lands after a navigation still belongs to this video.
 	const reportProgress = untrack(() => onProgress);
@@ -317,7 +326,9 @@
 		hasExternalAudio &&
 			externalAudioTracks.length > 1 &&
 			media.audioTracks.length === externalAudioTracks.length &&
-			companionSession(src)?.searchParams.get("multi") === "1",
+			(media.fixing ||
+				media.audioTracks.every((track) => track.source === "native") ||
+				companionSession(src)?.searchParams.get("multi") === "1"),
 	);
 	const audioControls = {
 		get scanAudio() {
@@ -339,7 +350,10 @@
 			const tracks = hasExternalAudio ? externalAudioTracks : media.audioTracks;
 			const picked = tracks.find((track) => track.id === id);
 			if (hasExternalAudio && !inPlaceAudio && onSelectExternalAudio) {
-				onSelectExternalAudio(id, transport.currentTime + timeOffset);
+				onSelectExternalAudio(
+					id,
+					(video?.currentTime ?? transport.currentTime) + timeOffset,
+				);
 			} else {
 				media.selectAudioTrack(id);
 			}
@@ -384,7 +398,10 @@
 
 	const bufferedEnd = $derived(transport.buffered.at(-1)?.end ?? 0);
 	const effectiveDuration = $derived(
-		knownDuration && knownDuration > 0 ? knownDuration : transport.duration,
+		movieDuration(
+			knownDuration,
+			companionSession(src) ? null : transport.duration,
+		) ?? 0,
 	);
 	const effectiveTime = $derived(timeOffset + transport.currentTime);
 	const progressRatio = $derived(
@@ -424,6 +441,9 @@
 	let started = $state(false);
 
 	function onReady() {
+		if (video && Number.isFinite(video.duration) && video.duration > 0) {
+			onSourceDuration?.(video.duration);
+		}
 		started = true;
 		transport.loading = false;
 		transport.ended = false;
@@ -484,8 +504,8 @@
 			togglePlay: player.togglePlay,
 			seek: player.seek,
 			seekToFraction: (fraction) => {
-				if (video && Number.isFinite(video.duration)) {
-					video.currentTime = video.duration * fraction;
+				if (effectiveDuration > 0) {
+					handleScrub(effectiveDuration * fraction);
 				}
 			},
 			changeRate: (step) => {

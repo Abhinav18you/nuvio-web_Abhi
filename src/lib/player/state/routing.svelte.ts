@@ -16,7 +16,7 @@ import {
 	externalPlayerHandoff,
 	prefersExternal,
 } from "#lib/player/external-player.js";
-import { playbackSessionId } from "#lib/player/hls-playback.js";
+import { movieDuration, playbackSessionId } from "#lib/player/hls-playback.js";
 import type { AudioTrackOption } from "#lib/player/media.js";
 import {
 	diagnosePlaybackFailure,
@@ -65,6 +65,24 @@ export class PlaybackRouting extends RoutingInputs {
 	forceProxy = $state(false);
 	remuxRequested = $state(false);
 	forceVideoTranscode = $state(false);
+	singleAudio = $state(false);
+	private originalDuration = $state<number | null>(null);
+	private lastFailure: number | null = null;
+	private selectedAudio: number | null = null;
+	rememberDuration = (duration: number) => {
+		this.originalDuration = movieDuration(duration, this.originalDuration);
+	};
+	get duration() {
+		return movieDuration(
+			this.originalDuration,
+			this.scanned?.duration,
+			this.companionProbe?.duration,
+		);
+	}
+	rememberAudio = (id: number) => {
+		this.selectedAudio = id;
+	};
+
 	remuxAudioIndex = $state<number>(0);
 	remuxStartOffset = $state<number>(0);
 	remuxSessionId = $state<string>(playbackSessionId());
@@ -94,21 +112,29 @@ export class PlaybackRouting extends RoutingInputs {
 			toast.error(m.player_audio_scan_failed());
 			return;
 		}
+		this.scanned = result;
 		if (result.audioTracks.length < 2) {
 			toast.info(m.player_audio_single());
-			return;
 		}
-		this.scanned = result;
 	};
 	get trackProbe() {
-		return this.scanned ?? this.companionProbe;
+		return (this.scanned?.audioTracks.length ?? 0) >=
+			(this.companionProbe?.audioTracks.length ?? 0)
+			? (this.scanned ?? this.companionProbe)
+			: this.companionProbe;
 	}
 
 	probedUrl = $state<string | null>(null);
 	constructor(deps: RoutingDeps) {
 		super(deps);
+		// Hydration restores saved settings and must run outside derived route reads.
+		companion.hydrate();
 		$effect(() => {
 			void this.streamUrl;
+			this.originalDuration = null;
+			this.lastFailure = null;
+			this.selectedAudio = null;
+			this.singleAudio = false;
 			this.scanned = null;
 			this.scanning = false;
 			this.scanId++;
@@ -191,6 +217,7 @@ export class PlaybackRouting extends RoutingInputs {
 			forceProxy: this.forceProxy,
 			remuxRequested: this.remuxRequested,
 			forceVideoTranscode: this.forceVideoTranscode,
+			singleAudio: this.singleAudio,
 			audioIndex: this.remuxAudioIndex,
 			startAt: this.remuxStartOffset,
 			sessionId: this.remuxSessionId,
@@ -257,6 +284,8 @@ export class PlaybackRouting extends RoutingInputs {
 			: [];
 	});
 	selectCompanionAudio = (index: number, currentTime: number) => {
+		this.singleAudio = true;
+		this.selectedAudio = index;
 		this.remuxAudioIndex = index;
 		this.remuxStartOffset = Math.max(0, currentTime);
 		this.remuxRequested = true;
@@ -265,7 +294,7 @@ export class PlaybackRouting extends RoutingInputs {
 
 	seekCompanionStream = (targetTime: number, audioIndex: number) => {
 		if (audioIndex >= 0) {
-			this.remuxAudioIndex = audioIndex;
+			this.remuxAudioIndex = this.selectedAudio ?? audioIndex;
 		}
 		this.remuxStartOffset = Math.max(0, targetTime);
 		this.remuxRequested = true;
@@ -273,28 +302,26 @@ export class PlaybackRouting extends RoutingInputs {
 	};
 
 	handleUnplayable = (position: number, message: string) => {
-		// When the companion server is online, automatically escalate from
-		// direct/proxy -> HLS remux (copy H.264 / transcode others) -> forced
-		// H.264/AAC transcode (only if the previous HLS attempt copied video).
+		this.lastFailure = Number.isFinite(position)
+			? Math.max(0, position)
+			: this.remuxStartOffset;
 		if (companion.connected && this.streamUrl && !this.offlineSrc) {
-			if (this.route.mode !== "companion-remux") {
-				this.remuxStartOffset = Math.max(0, position);
-				this.remuxRequested = true;
-				this.remuxSessionId = playbackSessionId();
+			const remux = this.route.mode === "companion-remux";
+			if (!remux || (!this.singleAudio && this.selectedAudio !== null)) {
+				this.restartAtFailure(false);
 				return;
 			}
-			const activeVideoCodec = (
-				this.companionProbe?.videoCodec ?? this.videoCodec
+			const codec = (
+				this.trackProbe?.videoCodec ?? this.videoCodec
 			)?.toLowerCase();
+			const copied =
+				codec === "h264" || (codec === "hevc" && this.allowHevcInBrowser);
 			if (
+				copied &&
 				!this.forceVideoTranscode &&
-				(activeVideoCodec === "h264" ||
-					(activeVideoCodec === "hevc" && this.allowHevcInBrowser)) &&
-				!/networkError|HTTP |stalled/.test(message)
+				!/networkError|HTTP |stalled/i.test(message)
 			) {
-				this.remuxStartOffset = Math.max(0, position);
-				this.forceVideoTranscode = true;
-				this.remuxSessionId = playbackSessionId();
+				this.restartAtFailure(true);
 				return;
 			}
 		}
@@ -417,12 +444,15 @@ export class PlaybackRouting extends RoutingInputs {
 		this.remuxAudioIndex = 0;
 		this.remuxStartOffset = untrack(this.deps.startTime);
 	};
-	retry = () => {
-		if (this.route.mode !== "companion-remux") {
-			this.remuxRequested = true;
-		} else {
-			this.forceVideoTranscode = true;
-		}
+	private restartAtFailure(transcode: boolean) {
+		this.remuxStartOffset = this.lastFailure ?? this.remuxStartOffset;
+		this.remuxAudioIndex = this.selectedAudio ?? this.remuxAudioIndex;
+		this.singleAudio = true;
+		this.remuxRequested = true;
+		this.forceVideoTranscode ||= transcode;
 		this.remuxSessionId = playbackSessionId();
+	}
+	retry = () => {
+		this.restartAtFailure(this.route.mode === "companion-remux");
 	};
 }

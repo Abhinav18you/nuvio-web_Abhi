@@ -5,9 +5,7 @@ import {
 	resolvePlaybackRoute,
 } from "./playback-router.ts";
 
-function baseInput(
-	over: Partial<PlaybackRouteInput> = {},
-): PlaybackRouteInput {
+function baseInput(over: Partial<PlaybackRouteInput> = {}): PlaybackRouteInput {
 	return {
 		stream: {
 			url: "https://cdn.test/movie.mp4",
@@ -249,49 +247,61 @@ describe("resolvePlaybackRoute — Companion Mode", () => {
 	});
 
 	it("remuxes when audio track is non-browser-safe or user switches track", () => {
-		const route = resolvePlaybackRoute(
-			baseInput({
-				companion: companionCfg,
-				companionOnline: true,
-				audioIndex: 1,
-				startAt: 315.5,
-				probe: {
-					ok: true,
-					videoCodec: "h264",
-					videoWidth: 1920,
-					videoHeight: 1080,
-					duration: 7200,
-					formatName: "matroska",
-					audioTracks: [
-						{
-							index: 0,
-							streamIndex: 1,
-							language: "eng",
-							title: "English",
-							codec: "aac",
-							channels: 2,
-							channelLayout: "stereo",
-							default: true,
-							original: true,
-							browserSafe: true,
-						},
-						{
-							index: 1,
-							streamIndex: 2,
-							language: "hin",
-							title: "Hindi",
-							codec: "ac3",
-							channels: 6,
-							channelLayout: "5.1",
-							default: false,
-							original: false,
-							browserSafe: false,
-						},
-					],
-					subtitleTracks: [],
-				},
-			}),
-		);
+		const input = baseInput({
+			companion: companionCfg,
+			companionOnline: true,
+			audioIndex: 1,
+			startAt: 315.5,
+			probe: {
+				ok: true,
+				videoCodec: "h264",
+				videoWidth: 1920,
+				videoHeight: 1080,
+				duration: 7200,
+				formatName: "matroska",
+				audioTracks: [
+					{
+						index: 0,
+						streamIndex: 1,
+						language: "eng",
+						title: "English",
+						codec: "aac",
+						channels: 2,
+						channelLayout: "stereo",
+						default: true,
+						original: true,
+						browserSafe: true,
+					},
+					{
+						index: 1,
+						streamIndex: 2,
+						language: "hin",
+						title: "Hindi",
+						codec: "ac3",
+						channels: 6,
+						channelLayout: "5.1",
+						default: false,
+						original: false,
+						browserSafe: false,
+					},
+				],
+				subtitleTracks: [],
+			},
+		});
+		const route = resolvePlaybackRoute(input);
+		const retry = resolvePlaybackRoute({
+			...input,
+			singleAudio: true,
+			forceVideoTranscode: true,
+		});
+		expect(retry.mode).toBe("companion-remux");
+		if (retry.mode === "companion-remux") {
+			const query = new URL(retry.src).searchParams;
+			expect(query.get("audio")).toBe("1");
+			expect(query.get("start")).toBe("315.50");
+			expect(query.has("multi")).toBe(false);
+			expect(query.get("vtranscode")).toBe("1");
+		}
 		expect(route.mode).toBe("companion-remux");
 		if (route.mode === "companion-remux") {
 			expect(route.audioIndex).toBe(1);
