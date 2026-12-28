@@ -25,7 +25,7 @@ import {
 } from "./security.ts";
 import type { CompanionOs, HealthResponse } from "./types.ts";
 
-export const COMPANION_VERSION = "1.2.0";
+export const COMPANION_VERSION = "1.2.1";
 const DEFAULT_PORT = 11_470;
 
 const MAX_MANIFEST_BYTES = 4 * 1024 * 1024;
@@ -325,12 +325,35 @@ function handlePair(ctx: RequestContext): void {
 	ctx.res.end();
 }
 
+function issueInvitation(ctx: RequestContext) {
+	const host = detectLanIpv4();
+	if (
+		!(
+			ctx.pairing &&
+			host &&
+			/^(?:192\.168\.|10\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host)
+		)
+	) {
+		writeJson(ctx.res, 503, { ok: false }, ctx.cors);
+		return;
+	}
+	const url = new URL(`http://${host}:${ctx.webPort}/pair-device`);
+	url.hash = new URLSearchParams({
+		code: ctx.pairing.invite(),
+		port: String(ctx.req.socket.localPort),
+	}).toString();
+	writeJson(ctx.res, 200, { link: url.href }, ctx.cors);
+}
 async function routeRequest(ctx: RequestContext): Promise<void> {
 	const path = ctx.url.pathname;
 	if (await publicRoute(ctx, path)) {
 		return;
 	}
 	if (!requireAuth(ctx)) {
+		return;
+	}
+	if (path === "/pair-link" && ctx.req.method === "POST") {
+		issueInvitation(ctx);
 		return;
 	}
 	if (path === "/shutdown" && ctx.req.method === "POST") {
@@ -350,6 +373,9 @@ async function routeRequest(ctx: RequestContext): Promise<void> {
 		await handleProxy(ctx);
 		return;
 	}
+	await routeMedia(ctx, path);
+}
+async function routeMedia(ctx: RequestContext, path: string) {
 	if (path === "/probe" && ctx.req.method === "POST") {
 		await handleProbe(ctx);
 		return;

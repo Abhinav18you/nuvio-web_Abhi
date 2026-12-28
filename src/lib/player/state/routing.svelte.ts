@@ -70,11 +70,48 @@ export class PlaybackRouting extends RoutingInputs {
 	remuxSessionId = $state<string>(playbackSessionId());
 	companionProbe = $state<CompanionProbe | null>(null);
 	probePreferenceApplied = $state(false);
+	scanned = $state<CompanionProbe | null>(null);
+	scanning = $state(false);
+	scanId = 0;
+	rescan = async () => {
+		const source = this.streamUrl;
+		if (!source || this.scanning || !companion.connected) {
+			return;
+		}
+		const id = ++this.scanId;
+		this.scanning = true;
+		const result = await probeWithCompanion(
+			companion.config,
+			source,
+			this.active?.requestHeaders,
+			{ deep: true },
+		);
+		if (id !== this.scanId) {
+			return;
+		}
+		this.scanning = false;
+		if (!result) {
+			toast.error(m.player_audio_scan_failed());
+			return;
+		}
+		if (result.audioTracks.length < 2) {
+			toast.info(m.player_audio_single());
+			return;
+		}
+		this.scanned = result;
+	};
+	get trackProbe() {
+		return this.scanned ?? this.companionProbe;
+	}
+
 	probedUrl = $state<string | null>(null);
 	constructor(deps: RoutingDeps) {
 		super(deps);
 		$effect(() => {
 			void this.streamUrl;
+			this.scanned = null;
+			this.scanning = false;
+			this.scanId++;
 			this.remuxSessionId = playbackSessionId();
 			this.remuxStartOffset = untrack(this.deps.startTime);
 			this.remuxAudioIndex = 0;
@@ -111,6 +148,7 @@ export class PlaybackRouting extends RoutingInputs {
 					}
 					this.probedUrl = targetUrl;
 					if (!result) {
+						void this.rescan();
 						return;
 					}
 					this.companionProbe = result;
@@ -156,7 +194,7 @@ export class PlaybackRouting extends RoutingInputs {
 			audioIndex: this.remuxAudioIndex,
 			startAt: this.remuxStartOffset,
 			sessionId: this.remuxSessionId,
-			probe: this.companionProbe,
+			probe: this.remuxRequested ? this.trackProbe : this.companionProbe,
 			allowHevcInBrowser: this.allowHevcInBrowser,
 		}),
 	);
@@ -181,8 +219,8 @@ export class PlaybackRouting extends RoutingInputs {
 	);
 
 	companionAudioTracks = $derived<AudioTrackOption[]>(
-		companion.connected && this.companionProbe
-			? this.companionProbe.audioTracks.map((track) => ({
+		companion.connected && this.trackProbe
+			? this.trackProbe.audioTracks.map((track) => ({
 					id: track.index,
 					label:
 						track.title ||

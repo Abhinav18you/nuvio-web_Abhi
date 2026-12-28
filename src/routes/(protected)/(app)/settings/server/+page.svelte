@@ -13,12 +13,12 @@
 	import { onMount } from "svelte";
 	import { toast } from "svelte-sonner";
 	import {
-		buildPairLink,
 		DEFAULT_COMPANION_URL,
 		defaultCompanionUrlForPage,
 		isLoopbackCompanionUrl,
 		isMixedContentCompanion,
 		parsePairUrl,
+		requestPairLink,
 	} from "#lib/companion/client.js";
 	import { companion } from "#lib/companion/config.svelte.js";
 	import * as Alert from "#lib/components/ui/alert/index.js";
@@ -46,23 +46,34 @@
 	let osTab = $state<"macos" | "linux" | "windows">("macos");
 
 	const suggestedLanUrl = $derived(
-		browser ? defaultCompanionUrlForPage(window.location.href) : DEFAULT_COMPANION_URL,
+		browser
+			? defaultCompanionUrlForPage(window.location.href)
+			: DEFAULT_COMPANION_URL,
 	);
 	const showLanSwitchHint = $derived(
 		browser &&
 			isLoopbackCompanionUrl(urlInput) &&
 			!isLoopbackCompanionUrl(suggestedLanUrl),
 	);
-	const pairMagicLink = $derived(
-		browser && tokenInput.trim() && urlInput.trim()
-			? buildPairLink(window.location.origin, urlInput, tokenInput)
-			: null,
-	);
+	async function copyInvitation() {
+		try {
+			const link = await requestPairLink(companion.config);
+			await copyText("pair-link", link);
+		} catch {
+			toast.error(
+				m.settings_server_unreachable_toast({ error: m.common_try_again() }),
+			);
+		}
+	}
 
 	onMount(() => {
 		const params = new URLSearchParams(window.location.search);
-		const token = new URLSearchParams(window.location.hash.slice(1)).get("token");
-		if (token) params.set("token",token);
+		const token = new URLSearchParams(window.location.hash.slice(1)).get(
+			"token",
+		);
+		if (token) {
+			params.set("token", token);
+		}
 		if (!(params.has("companion") && params.has("token"))) {
 			return;
 		}
@@ -147,9 +158,7 @@
 				}),
 			);
 		} else {
-			toast.error(
-				m.settings_server_unreachable_toast({ error: result.error }),
-			);
+			toast.error(m.settings_server_unreachable_toast({ error: result.error }));
 		}
 	}
 
@@ -406,7 +415,7 @@
 			</div>
 		</SettingsRow>
 
-		{#if pairMagicLink}
+		{#if companion.connected}
 			<SettingsRow
 				label={m.settings_server_pair_link_label()}
 				hint={m.settings_server_pair_link_hint()}
@@ -414,7 +423,13 @@
 				<div class="flex items-center gap-2">
 					<SmartphoneIcon class="size-4 shrink-0 text-muted-foreground" />
 					<div class="min-w-0 flex-1">
-						{@render commandBox("pair-link", pairMagicLink)}
+						<Button variant="secondary" onclick={copyInvitation}>
+                        {#if copiedKey === "pair-link"}
+                            <CheckIcon />{m.common_copied()}
+                        {:else}
+                            <CopyIcon />{m.common_copy_link()}
+                        {/if}
+                    </Button>
 					</div>
 				</div>
 			</SettingsRow>

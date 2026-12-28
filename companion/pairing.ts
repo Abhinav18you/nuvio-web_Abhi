@@ -31,9 +31,26 @@ export function pairingWindow() {
 	const code = randomInt(10_000_000, 100_000_000).toString();
 	const until = Date.now() + 10 * 60_000;
 	let attempts = 10;
+	const invitations = new Map<string, number>();
 	return {
 		code,
+		invite() {
+			const key = randomBytes(16).toString("hex");
+			if (invitations.size >= 16) {
+				const oldest = invitations.keys().next().value;
+				if (oldest) {
+					invitations.delete(oldest);
+				}
+			}
+			invitations.set(key, Date.now() + 600_000);
+			return key;
+		},
 		accept(value: string | null) {
+			if (value?.length === 32) {
+				const expiry = invitations.get(value);
+				invitations.delete(value);
+				return expiry !== undefined && expiry > Date.now();
+			}
 			if (!value || Date.now() >= until || attempts <= 0) {
 				return false;
 			}

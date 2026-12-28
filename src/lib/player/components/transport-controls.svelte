@@ -38,13 +38,15 @@
 		boost,
 		boostPending,
 		onBoostSelect,
-		displayTime = undefined,
-		displayDuration = undefined,
-		onScrub = undefined,
+		displayTime,
+		displayDuration,
+		onScrub,
 	}: {
 		transport: PlayerTransportState;
 		player: ReturnType<typeof createPlayerTransportActions>;
 		media: {
+			scanAudio?: () => void;
+			scanningAudio?: boolean;
 			audioTracks: Array<{
 				id: number;
 				label: string;

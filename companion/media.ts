@@ -199,11 +199,15 @@ function inputHeaders(url: string, headers: Record<string, string>) {
 export function runProbe(
 	url: string,
 	headers: Record<string, string>,
-	registry: ProcessRegistry,
-	cache: ProbeCache,
+	{
+		registry,
+		cache,
+		deep = false,
+	}: { registry: ProcessRegistry; cache: ProbeCache; deep?: boolean },
 ): Promise<ProbeResponse> {
+	const timeout = deep ? 22_000 : PROBE_TIMEOUT_MS;
 	const cached = cache.get(url, headers);
-	if (cached) {
+	if (cached && !deep) {
 		return Promise.resolve(cached);
 	}
 	const key = ProbeCache.keyFor(url, headers);
@@ -215,11 +219,11 @@ export function runProbe(
 	args.push(
 		...inputHeaders(url, headers),
 		"-rw_timeout",
-		"6000000",
+		deep ? "15000000" : "6000000",
 		"-analyzeduration",
-		"2M",
+		deep ? "8M" : "2M",
 		"-probesize",
-		"3M",
+		deep ? "15M" : "3M",
 		"-show_format",
 		"-show_streams",
 		url,
@@ -230,7 +234,7 @@ export function runProbe(
 			windowsHide: true,
 		});
 		const jobId = registry.register("ffprobe", proc, {
-			maxRuntimeMs: PROBE_TIMEOUT_MS + 5000,
+			maxRuntimeMs: timeout + 5000,
 		});
 		const stdout: Buffer[] = [];
 		const stderr: Buffer[] = [];
@@ -238,7 +242,7 @@ export function runProbe(
 		const timer = setTimeout(() => {
 			timedOut = true;
 			registry.kill(jobId);
-		}, PROBE_TIMEOUT_MS);
+		}, timeout);
 
 		proc.stdout.on("data", (chunk: Buffer) => stdout.push(chunk));
 		proc.stderr.on("data", (chunk: Buffer) => stderr.push(chunk));

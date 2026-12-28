@@ -739,6 +739,8 @@
           };
         }}
         externalAudioTracks={playback.companionAudioTracks}
+        onScanAudio={companion.connected && !offlineSrc && streamUrl ? playback.rescan : undefined}
+        scanningAudio={playback.scanning}
         externalAudioIndex={playback.remuxAudioIndex}
         onSelectExternalAudio={
           companion.connected ? playback.selectCompanionAudio : undefined

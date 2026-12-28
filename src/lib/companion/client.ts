@@ -199,7 +199,10 @@ export async function probeWithCompanion(
 	config: Pick<CompanionConfig, "url" | "token">,
 	mediaUrl: string,
 	headers?: Record<string, string>,
-	fetchImpl: typeof fetch = fetch,
+	{
+		fetchImpl = fetch,
+		deep = false,
+	}: { fetchImpl?: typeof fetch; deep?: boolean } = {},
 ): Promise<CompanionProbe | null> {
 	const base = normalizeServerUrl(config.url);
 	if (!(base && config.token.trim() && mediaUrl)) {
@@ -212,8 +215,12 @@ export async function probeWithCompanion(
 				"content-type": "application/json",
 				"x-nuvio-token": config.token.trim(),
 			},
-			body: JSON.stringify({ url: mediaUrl, headers: headers ?? {} }),
-			signal: AbortSignal.timeout(10_000),
+			body: JSON.stringify({
+				url: mediaUrl,
+				headers: headers ?? {},
+				deep: deep || undefined,
+			}),
+			signal: AbortSignal.timeout(deep ? 25_000 : 10_000),
 		});
 		if (!res.ok) {
 			return null;
@@ -389,4 +396,27 @@ export function buildCompanionSubtitleUrl(
 	appendCommonParams(url, config, mediaUrl, headers);
 	url.searchParams.set("index", String(Math.max(0, Math.floor(index))));
 	return url.toString();
+}
+
+export async function requestPairLink(
+	config: CompanionConfig,
+): Promise<string> {
+	const base = normalizeServerUrl(config.url);
+	if (!(base && config.token)) {
+		throw new Error("Pairing unavailable");
+	}
+	const response = await fetch(`${base}/pair-link`, {
+		method: "POST",
+		headers: { "x-nuvio-token": config.token },
+		signal: AbortSignal.timeout(5000),
+	});
+	if (!response.ok) {
+		throw new Error("Pairing unavailable");
+	}
+	const { link } = await response.json();
+	const target = new URL(link);
+	if (target.pathname !== "/pair-device" || isLoopbackCompanionUrl(link)) {
+		throw new Error("Invalid pairing address");
+	}
+	return target.href;
 }

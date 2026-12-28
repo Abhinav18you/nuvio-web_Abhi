@@ -31,9 +31,9 @@ describe("companion URL helpers", () => {
 		expect(isMixedContentCompanion("http://192.168.1.5:11470", "https:")).toBe(
 			true,
 		);
-		expect(isMixedContentCompanion("https://t.trycloudflare.com", "https:")).toBe(
-			false,
-		);
+		expect(
+			isMixedContentCompanion("https://t.trycloudflare.com", "https:"),
+		).toBe(false);
 		expect(isMixedContentCompanion("http://127.0.0.1:11470", "https:")).toBe(
 			false,
 		);
@@ -47,9 +47,9 @@ describe("companion URL helpers", () => {
 		expect(isLoopbackCompanionUrl("http://localhost:11470")).toBe(true);
 		expect(isLoopbackCompanionUrl("http://192.168.29.201:11470")).toBe(false);
 
-		expect(defaultCompanionUrlForPage("http://localhost:5174/settings/server")).toBe(
-			"http://127.0.0.1:11470",
-		);
+		expect(
+			defaultCompanionUrlForPage("http://localhost:5174/settings/server"),
+		).toBe("http://127.0.0.1:11470");
 		expect(
 			defaultCompanionUrlForPage("http://192.168.29.201:5174/settings/server"),
 		).toBe("http://192.168.29.201:11470");
@@ -158,7 +158,7 @@ describe("companion API calls", () => {
 			{ url: "http://127.0.0.1:11470", token: "secret" },
 			"https://cdn.test/movie.mkv",
 			{ referer: "https://ref.test" },
-			fakeFetch as unknown as typeof fetch,
+			{ fetchImpl: fakeFetch as unknown as typeof fetch },
 		);
 		expect(probed?.audioTracks[0]?.language).toBe("hin");
 		expect(fakeFetch).toHaveBeenCalledWith(

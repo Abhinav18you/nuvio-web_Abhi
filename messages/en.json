@@ -1,4 +1,7 @@
 {
+	"player_audio_scan": "Scan for audio tracks",
+	"player_audio_scan_failed": "Audio scan failed. Try again or choose another source.",
+	"player_audio_single": "Only one audio track was detected.",
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"account_by_time_watched": "by time watched",
 	"account_change_password": "Change password",

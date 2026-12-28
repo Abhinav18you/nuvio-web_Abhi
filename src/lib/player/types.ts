@@ -110,6 +110,8 @@ export interface VideoPlayerProps {
 	/** Active audio track index when streaming via companion `/remux`. */
 	externalAudioIndex?: number | null;
 	/** Called when the user switches audio track and the companion should remux. */
+	onScanAudio?: () => void;
+	scanningAudio?: boolean;
 	onSelectExternalAudio?: (index: number, currentTime: number) => void;
 	/** Start offset in seconds for companion `/remux` streams. */
 	timeOffset?: number;

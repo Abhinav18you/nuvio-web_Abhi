@@ -1,4 +1,7 @@
 {
+	"player_audio_scan": "Audiospuren suchen",
+	"player_audio_scan_failed": "Suche fehlgeschlagen. Versuche es erneut oder wähle eine andere Quelle.",
+	"player_audio_single": "Nur eine Audiospur erkannt.",
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"account_by_time_watched": "nach angesehener Zeit",
 	"account_change_password": "Passwort ändern",

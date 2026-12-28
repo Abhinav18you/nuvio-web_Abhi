@@ -85,3 +85,13 @@ it("uses HEVC fMP4 only when supported and permits an explicit fallback", () => 
 	expect(isValidSegmentFilename("seg_6_00001.m4s")).toBe(true);
 	expect(isValidSegmentFilename("../init.mp4")).toBe(false);
 });
+
+it("redeems a device invitation once without revealing the persistent key", () => {
+	const window = pairingWindow();
+	const first = window.invite();
+	const second = window.invite();
+	expect(window.accept(first)).toBe(true);
+	expect(window.accept(first)).toBe(false);
+	expect(window.accept(second)).toBe(true);
+	expect(window.accept(window.code)).toBe(true);
+});

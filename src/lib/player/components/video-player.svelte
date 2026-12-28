@@ -82,6 +82,8 @@
 		externalAudioTracks = [],
 		externalAudioIndex = null,
 		onSelectExternalAudio,
+		onScanAudio,
+		scanningAudio = false,
 		timeOffset = 0,
 		knownDuration = null,
 		onRequestSeek,
@@ -110,7 +112,10 @@
 		tryRemux: () => fixSource("container"),
 		onFatal: (message) => {
 			fatalError = message;
-			onUnplayable?.(timeOffset + (transport.currentTime || startTime), message);
+			onUnplayable?.(
+				timeOffset + (transport.currentTime || startTime),
+				message,
+			);
 		},
 		onEnded: () => onEnded?.(),
 	});
@@ -191,7 +196,10 @@
 			onLoad: resetForNewSource,
 			onFatal: (message) => {
 				fatalError = message;
-				onUnplayable?.(timeOffset + (transport.currentTime || startTime), message);
+				onUnplayable?.(
+					timeOffset + (transport.currentTime || startTime),
+					message,
+				);
 			},
 			audioPreference: () => ({
 				languages: audioLanguages,
@@ -299,14 +307,25 @@
 	// priority when present (so Hindi/English/DTS/TrueHD always appear); a pick
 	// is reported upward and persisted as preference.
 	const hasExternalAudio = $derived(
-		Boolean(onSelectExternalAudio) && externalAudioTracks.length > 0,
+		Boolean(onSelectExternalAudio) &&
+			externalAudioTracks.length > 0 &&
+			externalAudioTracks.length >= media.audioTracks.length,
 	);
 	// Alternate renditions are in ffprobe order. Preserve the richer labels
 	// while letting hls.js or WebKit switch without replacing the video.
-	const inPlaceAudio = $derived(hasExternalAudio && externalAudioTracks.length > 1 &&
-		media.audioTracks.length === externalAudioTracks.length &&
-		companionSession(src)?.searchParams.get("multi") === "1");
+	const inPlaceAudio = $derived(
+		hasExternalAudio &&
+			externalAudioTracks.length > 1 &&
+			media.audioTracks.length === externalAudioTracks.length &&
+			companionSession(src)?.searchParams.get("multi") === "1",
+	);
 	const audioControls = {
+		get scanAudio() {
+			return onScanAudio;
+		},
+		get scanningAudio() {
+			return scanningAudio;
+		},
 		get audioTracks() {
 			return hasExternalAudio ? externalAudioTracks : media.audioTracks;
 		},
@@ -386,7 +405,7 @@
 		if (localTarget >= 0 && localTarget <= bufferedEnd) {
 			player.onScrub(localTarget);
 		} else {
-			onRequestSeek(Math.max(0, targetTime),audioControls.activeAudioTrack);
+			onRequestSeek(Math.max(0, targetTime), audioControls.activeAudioTrack);
 		}
 	}
 

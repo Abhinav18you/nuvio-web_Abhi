@@ -25,12 +25,11 @@ export async function handleProbe(ctx: RequestContext): Promise<void> {
 			skipDns: ctx.skipDns,
 		});
 		const headers = sanitizeForwardHeaders(body.headers);
-		const probed = await runProbe(
-			checked.toString(),
-			headers,
-			ctx.registry,
-			ctx.probeCache,
-		);
+		const probed = await runProbe(checked.toString(), headers, {
+			registry: ctx.registry,
+			cache: ctx.probeCache,
+			deep: body.deep === true,
+		});
 		writeJson(ctx.res, 200, probed, ctx.cors);
 	} catch (error) {
 		const message =

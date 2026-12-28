@@ -15,6 +15,7 @@
 		active = false,
 		disabled = false,
 		align = "end",
+		showLabel = false,
 		children,
 	}: {
 		open: boolean;
@@ -28,6 +29,7 @@
 		active?: boolean;
 		disabled?: boolean;
 		align?: "start" | "end";
+		showLabel?: boolean;
 		/** The button's icon. */
 		children: Snippet;
 	} = $props();
@@ -48,10 +50,12 @@
             class={cn(
               "rounded-full hover:bg-white/15 hover:text-white dark:hover:bg-white/15 [&_svg]:size-5",
               active && "text-primary",
+              showLabel && "md:w-auto md:gap-1 md:px-2",
             )}
             {...props}
           >
             {@render children()}
+            {#if showLabel}<span class="hidden text-xs md:inline">{label}</span>{/if}
           </Button>
         {/snippet}
       </DropdownMenu.Trigger>

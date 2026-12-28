@@ -1,4 +1,7 @@
 {
+	"player_audio_scan": "Rechercher les pistes audio",
+	"player_audio_scan_failed": "Échec de la recherche. Réessayez ou changez de source.",
+	"player_audio_single": "Une seule piste audio détectée.",
 	"$schema": "https://inlang.com/schema/inlang-message-format",
 	"account_by_time_watched": "selon le temps de visionnage",
 	"account_change_password": "Changer le mot de passe",

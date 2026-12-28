@@ -51,6 +51,8 @@
 			"togglePlay" | "toggleFullscreen" | "togglePip"
 		>;
 		media: {
+			scanAudio?: () => void;
+			scanningAudio?: boolean;
 			audioTracks: Array<{
 				id: number;
 				label: string;
@@ -202,21 +204,22 @@
     {/if}
     {@render subtitleMenu?.()}
 
-    {#if media.audioTracks.length > 1}
+    {#if media.audioTracks.length > 1 || media.scanAudio}
       <OptionMenu
         open={openMenu === "audio"}
         onOpenChange={(open) => onMenuOpenChange("audio", open)}
         label={m.player_audio()}
-        options={media.audioTracks.map((track) => ({
+        showLabel
+        options={[...media.audioTracks.map((track) => ({
           value: String(track.id),
           label: formatAudioTrackLabel(
             track,
             getLocale(),
             m.player_audio_track_fallback({ number: track.id + 1 }),
           ),
-        }))}
+        })), ...(media.scanAudio && media.audioTracks.length < 2 ? [{value:"scan",label:media.scanningAudio ? m.common_loading() : m.player_audio_scan()}] : [])]}
         value={String(media.activeAudioTrack)}
-        onSelect={(value) => media.selectAudioTrack(Number(value))}
+        onSelect={(value) => value === "scan" ? media.scanAudio?.() : media.selectAudioTrack(Number(value))}
       >
         <AudioLinesIcon />
       </OptionMenu>
